@@ -1,6 +1,6 @@
 [package]
 name = "elide"
-version = "2.4.0"
+version = "3.0.0-lite"
 edition = "2021"
 description = "Easier Life @ IDE: A high-performance, ultra-lightweight terminal development environment built in Rust. Designed to protect your RAM, minimize environmental footprint, and preserve developer mental health through built-in recovery stations."
 homepage = "tunglamtrannguyen3@gmail.com"
@@ -13,14 +13,13 @@ categories = ["development-tools::editors", "command-line-utilities"]
 [dependencies]
 # Terminal handling & TUI rendering
 crossterm = "0.29"
-ratatui = "0.30"
+
 
 # Async runtime for non-blocking execution & networking
 tokio = { version = "1.54.1", features = ["full"] }
-reqwest = { version = "0.13.5", features = ["json"] }
+
 
 # Serialization & URL parsing
-serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 url = "2.5.8"
 
@@ -37,8 +36,6 @@ base64 = "0.23.1"
 libc = "0.2"
 nix = { version = "0.31", features = ["process", "mman", "ptrace", "resource", "user"] }
 
-# Linux eBPF kernel space program loader & tracing
-aya = "0.14"
 
 [dev-dependencies]
 tempfile = "3.8"

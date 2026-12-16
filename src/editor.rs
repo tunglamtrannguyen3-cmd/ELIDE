@@ -2,10 +2,6 @@
 use anyhow::{Context, Result};
 use arboard::Clipboard;
 use base64::{engine::general_purpose, Engine as _};
-use ratatui::{
-    style::{Color, Style},
-    text::{Line, Span},
-};
 use std::fs;
 use std::io::{self, Write};
 use unicode_width::UnicodeWidthStr;
@@ -131,44 +127,40 @@ impl Editor {
         }
     }
 
-    pub fn render_visible_lines(
-        &mut self,
-        width: usize,
-        height: usize,
-        text_color: Color,
-        comment_color: Color,
-    ) -> Vec<Line<'static>> {
-        self.scroll_into_view(width, height);
+   // In src/editor.rs — replace ratatui::text::{Line, Span} return type with:
+pub fn render_visible_lines(
+    &mut self,
+    width: usize,
+    height: usize,
+) -> Vec<(String, String)> {
+    self.scroll_into_view(width, height);
 
-        self.lines
-            .iter()
-            .enumerate()
-            .skip(self.row_offset)
-            .take(height)
-            .map(|(i, l)| {
-                let mut current_width = 0;
-                let mut display_str = String::new();
+    self.lines
+        .iter()
+        .enumerate()
+        .skip(self.row_offset)
+        .take(height)
+        .map(|(i, l)| {
+            let mut current_width = 0;
+            let mut display_str = String::new();
 
-                for c in l.chars() {
-                    let mut buf = [0; 4];
-                    let char_width = UnicodeWidthStr::width(c.encode_utf8(&mut buf));
+            for c in l.chars() {
+                let mut buf = [0; 4];
+                let char_width = UnicodeWidthStr::width(c.encode_utf8(&mut buf));
 
-                    if current_width >= self.col_offset + width {
-                        break;
-                    }
-                    if current_width >= self.col_offset {
-                        display_str.push(c);
-                    }
-                    current_width += char_width;
+                if current_width >= self.col_offset + width {
+                    break;
                 }
+                if current_width >= self.col_offset {
+                    display_str.push(c);
+                }
+                current_width += char_width;
+            }
 
-                Line::from(vec![
-                    Span::styled(format!("{:3} │ ", i + 1), Style::default().fg(comment_color)),
-                    Span::styled(display_str, Style::default().fg(text_color)),
-                ])
-            })
-            .collect()
-    }
+            (format!("{:3} │ ", i + 1), display_str)
+        })
+        .collect()
+}
 
     pub fn open(&mut self, path: &str) -> Result<()> {
         let content = fs::read_to_string(path)

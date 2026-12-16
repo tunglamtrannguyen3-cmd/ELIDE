@@ -9,17 +9,14 @@ use crossterm::{
     ExecutableCommand,
 };
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
+    hash::{Hash, Hasher},
     io::{stdout, Write},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
-use tokio::{
-    io::AsyncBufReadExt,
-    process::Command,
-};
+use tokio::{io::AsyncBufReadExt, process::Command};
 
 #[cfg(unix)]
 use nix::sys::resource::{getrusage, UsageWho};
@@ -34,102 +31,98 @@ pub struct ProcessResult {
     pub output: String,
 }
 
-pub async fn run_bash_cmd(cmd_str: &str) -> Result<ProcessResult> {
-    let shell = if cfg!(target_os = "windows") {
-        "cmd"
+fn shell_invocation(cmd_str: &str) -> (String, [&str; 2]) {
+    if cfg!(target_os = "windows") {
+        ("cmd".to_string(), ["/C", cmd_str])
     } else {
-        &std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
-    };
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+        (shell, ["-c", cmd_str])
+    }
+}
 
-    let arg_flag = if cfg!(target_os = "windows") { "/C" } else { "-c" };
+pub async fn run_bash_cmd(cmd_str: &str) -> Result<ProcessResult> {
+    let (shell, args) = shell_invocation(cmd_str);
 
-    let child = Command::new(shell)
-        .arg(arg_flag)
-        .arg(cmd_str)
+    let output = Command::new(&shell)
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()?
+        .wait_with_output()
+        .await?;
 
-    let output = child.wait_with_output().await?;
     let success = output.status.success();
 
     #[cfg(unix)]
-    let max_rss_kb = match getrusage(UsageWho::RUSAGE_CHILDREN) {
-        Ok(usage) => usage.max_rss(),
-        Err(_) => 0,
-    };
+    let max_rss_kb = getrusage(UsageWho::RUSAGE_CHILDREN)
+        .map(|u| u.max_rss())
+        .unwrap_or(0);
     #[cfg(not(unix))]
     let max_rss_kb: i64 = 0;
 
     let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
-    let text = match (stdout_str.is_empty(), stderr_str.is_empty()) {
+    let mut text = match (stdout_str.is_empty(), stderr_str.is_empty()) {
         (false, false) => format!("{}\n{}", stdout_str, stderr_str),
         (false, true) => stdout_str,
         (true, false) => stderr_str,
         (true, true) => String::new(),
     };
 
-    let formatted_output = if max_rss_kb > 0 {
-        format!("{}\n[Kernel Stats: Peak RAM {} KB (rUsage Tracked)]", text, max_rss_kb)
-    } else {
-        text
-    };
+    if max_rss_kb > 0 {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("[Kernel Stats: Peak RAM {} KB]", max_rss_kb));
+    }
 
     Ok(ProcessResult {
         success,
-        output: formatted_output,
+        output: text,
     })
 }
 
 pub async fn run_interactive_cmd(cmd_str: &str) -> Result<()> {
-    // Suspend raw mode and alternate screen so interactive commands render natively
-    TerminalGuard::suspend()?;
+    let mut guard = TerminalGuard::init()?;
+    guard.suspend()?;
 
-    let shell = if cfg!(target_os = "windows") {
-        "cmd"
-    } else {
-        &std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
-    };
-    let arg_flag = if cfg!(target_os = "windows") { "/C" } else { "-c" };
+    let (shell, args) = shell_invocation(cmd_str);
 
-    let execution_result = async {
-        let mut child = Command::new(shell)
-            .arg(arg_flag)
-            .arg(cmd_str)
+    let wait_res = async {
+        let mut child = Command::new(&shell)
+            .args(args)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .spawn()?;
 
-        let status = child.wait().await?;
-        Ok::<std::process::ExitStatus, anyhow::Error>(status)
+        child.wait().await.map_err(anyhow::Error::from)
     }
     .await;
 
-    let status = match execution_result {
+    let status = match wait_res {
         Ok(s) => s,
         Err(e) => {
-            // Ensure terminal is resumed even on spawn/wait error
-            TerminalGuard::resume()?;
+            let _ = guard.resume();
             return Err(e);
         }
     };
 
     println!("\n\x1b[32m[Process completed with exit status: {}]\x1b[0m", status);
     println!("\x1b[33mPress ENTER to return to ELIDE...\x1b[0m");
-    
-    // Read input while still suspended (cooked mode) so line buffering works correctly
+
     let mut pause_buf = String::new();
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
     let _ = stdin.read_line(&mut pause_buf).await;
 
-    // Now resume ELIDE's raw mode and alternate screen
-    TerminalGuard::resume()?;
+    guard.resume()?;
 
     if !status.success() {
-        return Err(anyhow!("Interactive command failed with exit status: {}", status));
+        return Err(anyhow!(
+            "Interactive command failed with exit status: {}",
+            status
+        ));
     }
 
     Ok(())
@@ -149,10 +142,33 @@ pub enum InputEvent {
     Tick,
 }
 
-pub struct TerminalGuard;
+pub struct TerminalGuard {
+    suspended: bool,
+}
 
 impl TerminalGuard {
     pub fn init() -> Result<Self> {
+        let mut guard = Self { suspended: true };
+        guard.resume()?;
+        Ok(guard)
+    }
+
+    pub fn suspend(&mut self) -> Result<()> {
+        if self.suspended {
+            return Ok(());
+        }
+        stdout().execute(DisableBracketedPaste)?;
+        stdout().execute(DisableMouseCapture)?;
+        stdout().execute(LeaveAlternateScreen)?;
+        disable_raw_mode()?;
+        self.suspended = true;
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        if !self.suspended {
+            return Ok(());
+        }
         enable_raw_mode()?;
         if let Err(e) = stdout().execute(EnterAlternateScreen) {
             let _ = disable_raw_mode();
@@ -169,47 +185,32 @@ impl TerminalGuard {
             let _ = disable_raw_mode();
             return Err(e.into());
         }
-        Ok(Self)
-    }
-
-    pub fn suspend() -> Result<()> {
-        stdout().execute(DisableBracketedPaste)?;
-        stdout().execute(DisableMouseCapture)?;
-        stdout().execute(LeaveAlternateScreen)?;
-        disable_raw_mode()?;
-        Ok(())
-    }
-
-    pub fn resume() -> Result<()> {
-        enable_raw_mode()?;
-        stdout().execute(EnterAlternateScreen)?;
-        stdout().execute(EnableMouseCapture)?;
-        stdout().execute(EnableBracketedPaste)?;
+        self.suspended = false;
         Ok(())
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = TerminalGuard::suspend();
+        let _ = self.suspend();
     }
 }
 
 pub fn poll_event(timeout: Duration) -> Result<InputEvent> {
-    if event::poll(timeout)? {
-        match event::read()? {
-            Event::Key(key) => Ok(InputEvent::Key(key)),
-            Event::Paste(s) => Ok(InputEvent::Paste(s)),
-            Event::Resize(_, _) => Ok(InputEvent::Resize),
-            Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => Ok(InputEvent::ScrollUp),
-                MouseEventKind::ScrollDown => Ok(InputEvent::ScrollDown),
-                _ => Ok(InputEvent::Tick),
-            },
+    if !event::poll(timeout)? {
+        return Ok(InputEvent::Tick);
+    }
+
+    match event::read()? {
+        Event::Key(key) => Ok(InputEvent::Key(key)),
+        Event::Paste(s) => Ok(InputEvent::Paste(s)),
+        Event::Resize(_, _) => Ok(InputEvent::Resize),
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::ScrollUp => Ok(InputEvent::ScrollUp),
+            MouseEventKind::ScrollDown => Ok(InputEvent::ScrollDown),
             _ => Ok(InputEvent::Tick),
-        }
-    } else {
-        Ok(InputEvent::Tick)
+        },
+        _ => Ok(InputEvent::Tick),
     }
 }
 
@@ -226,13 +227,77 @@ pub fn is_esc(key: &KeyEvent) -> bool {
 }
 
 // ==========================================
-// 3. KERNEL TRACER & AYA eBPF TELEMETRY
+// 3. DISK RECOVERY CACHE
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub struct RecoveryCache {
+    pub cache_dir: PathBuf,
+}
+
+impl RecoveryCache {
+    pub fn new() -> Self {
+        let cache_dir = std::env::temp_dir().join("elide_recovery");
+        let _ = fs::create_dir_all(&cache_dir);
+        Self { cache_dir }
+    }
+
+    fn normalize_key(file_path: &str) -> String {
+        fs::canonicalize(file_path)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| file_path.to_string())
+    }
+
+    pub fn cache_path_for(&self, file_path: &str) -> PathBuf {
+        let key = Self::normalize_key(file_path);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        self.cache_dir.join(format!("elide_{:016x}.buf", hasher.finish()))
+    }
+
+    pub fn write_recovery_cache(&self, file_path: &str, lines: &[String]) -> Result<PathBuf> {
+        let _ = fs::create_dir_all(&self.cache_dir);
+        let target = self.cache_path_for(file_path);
+        let mut content = lines.join("\n");
+        content.push('\n');
+        fs::write(&target, content)?;
+        Ok(target)
+    }
+
+    pub fn load_recovery_cache(&self, file_path: &str) -> Option<Vec<String>> {
+        let target = self.cache_path_for(file_path);
+        if !Path::new(&target).exists() {
+            return None;
+        }
+        let raw = fs::read_to_string(&target).ok()?;
+        let normalized = raw.strip_suffix('\n').unwrap_or(&raw);
+        let lines: Vec<String> = if normalized.is_empty() {
+            vec![String::new()]
+        } else {
+            normalized.split('\n').map(|s| s.to_string()).collect()
+        };
+        Some(lines)
+    }
+
+    pub fn clear_recovery_cache(&self, file_path: &str) {
+        let target = self.cache_path_for(file_path);
+        let _ = fs::remove_file(target);
+    }
+}
+
+impl Default for RecoveryCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ==========================================
+// 4. SESSION LOGGING
 // ==========================================
 
 #[derive(Debug, Clone)]
 pub struct KernelTracer {
     pub active: bool,
-    pub ebpf_engaged: bool,
 }
 
 impl KernelTracer {
@@ -243,153 +308,20 @@ impl KernelTracer {
             .truncate(true)
             .open("elide_debug.log");
 
-        let ebpf_engaged = Self::try_init_aya_ebpf();
-
-        let tracer = Self { active: true, ebpf_engaged };
-        tracer.log_event(&format!(
-            "ELIDE KernelTracer initialized. eBPF/Aya Subsystem Ready (Engaged: {})",
-            ebpf_engaged
-        ));
+        let tracer = Self { active: true };
+        tracer.log_event("ELIDE session log initialized.");
         tracer
-    }
-
-    fn try_init_aya_ebpf() -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            // Verify tracefs/debugfs availability for eBPF probe attachment
-            Path::new("/sys/kernel/tracing").exists() || Path::new("/sys/kernel/debug/tracing").exists()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
-        }
     }
 
     pub fn log_event(&self, event: &str) {
         if self.active {
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open("elide_debug.log") {
-                let mode_tag = if self.ebpf_engaged { "[eBPF/Aya]" } else { "[Userspace]" };
-                let _ = writeln!(file, "{} [DEBUG] {}", mode_tag, event);
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("elide_debug.log")
+            {
+                let _ = writeln!(file, "[DEBUG] {}", event);
             }
-        }
-    }
-}
-
-// ==========================================
-// 4. INTERACTIVE WORKSPACE FILE TREE SIDEBAR
-// ==========================================
-
-#[derive(Clone, Debug)]
-pub struct TreeNode {
-    pub path: PathBuf,
-    pub name: String,
-    pub is_dir: bool,
-    pub depth: usize,
-}
-
-pub struct FileTree {
-    pub root_path: PathBuf,
-    pub nodes: Vec<TreeNode>,
-    pub selected_idx: usize,
-    pub expanded_dirs: HashSet<PathBuf>,
-    pub is_visible: bool,
-}
-
-impl FileTree {
-    pub fn new<P: AsRef<Path>>(root: P) -> Self {
-        let root_path = root.as_ref().to_path_buf();
-        let mut tree = Self {
-            root_path: root_path.clone(),
-            nodes: Vec::new(),
-            selected_idx: 0,
-            expanded_dirs: HashSet::new(),
-            is_visible: false,
-        };
-        tree.expanded_dirs.insert(root_path.clone());
-        tree.refresh();
-        tree
-    }
-
-    pub fn refresh(&mut self) {
-        self.nodes.clear();
-        let expanded = self.expanded_dirs.clone();
-        let root_path = self.root_path.clone();
-        if root_path.exists() {
-            self.build_nodes(&root_path, 0, &expanded);
-        }
-        if self.nodes.is_empty() {
-            self.selected_idx = 0;
-        } else {
-            self.selected_idx = self.selected_idx.min(self.nodes.len() - 1);
-        }
-    }
-
-    fn build_nodes(&mut self, dir: &Path, depth: usize, expanded: &HashSet<PathBuf>) {
-        let entries = match fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(_) => return,
-        };
-
-        let mut items: Vec<(PathBuf, String, bool)> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            
-            if name.starts_with('.') || name == "target" || name == "node_modules" || name == "build" {
-                continue;
-            }
-
-            let is_dir = path.is_dir();
-            items.push((path, name, is_dir));
-        }
-
-        items.sort_by(|a, b| {
-            match b.2.cmp(&a.2) {
-                std::cmp::Ordering::Equal => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
-                other => other,
-            }
-        });
-
-        for (path, name, is_dir) in items {
-            let is_expanded = is_dir && expanded.contains(&path);
-
-            self.nodes.push(TreeNode {
-                path: path.clone(),
-                name,
-                is_dir,
-                depth,
-            });
-
-            if is_expanded {
-                self.build_nodes(&path, depth + 1, expanded);
-            }
-        }
-    }
-
-    pub fn move_selection(&mut self, delta: isize) {
-        if self.nodes.is_empty() {
-            return;
-        }
-        let new_idx = (self.selected_idx as isize + delta).clamp(0, self.nodes.len() as isize - 1);
-        self.selected_idx = new_idx as usize;
-    }
-
-    pub fn toggle_selected(&mut self) -> Option<PathBuf> {
-        let (path, is_dir) = {
-            let node = self.nodes.get(self.selected_idx)?;
-            (node.path.clone(), node.is_dir)
-        };
-
-        if is_dir {
-            if self.expanded_dirs.contains(&path) {
-                self.expanded_dirs.remove(&path);
-            } else {
-                self.expanded_dirs.insert(path);
-            }
-            self.refresh();
-            None
-        } else {
-            Some(path)
         }
     }
 }
@@ -417,18 +349,28 @@ mod tests {
     }
 
     #[test]
+    fn test_recovery_cache_lifecycle() {
+        let mut cache = RecoveryCache::new();
+        let test_path = std::env::temp_dir()
+            .join("elide_test_target.rs")
+            .to_string_lossy()
+            .to_string();
+        cache.clear_recovery_cache(&test_path);
+
+        let lines = vec!["fn main() {".to_string(), "    println!(\"hi\");".to_string(), "}".to_string()];
+        cache.write_recovery_cache(&test_path, &lines).unwrap();
+
+        let loaded = cache.load_recovery_cache(&test_path).unwrap();
+        assert_eq!(loaded, lines);
+
+        cache.clear_recovery_cache(&test_path);
+        assert!(cache.load_recovery_cache(&test_path).is_none());
+    }
+
+    #[test]
     fn test_kernel_tracer() {
         let tracer = KernelTracer::init();
         assert!(tracer.active);
         tracer.log_event("Unit test log event");
-    }
-
-    #[test]
-    fn test_file_tree_bounds() {
-        let temp_dir = std::env::temp_dir();
-        let mut tree = FileTree::new(&temp_dir);
-        tree.move_selection(10);
-        tree.move_selection(-20);
-        assert_eq!(tree.selected_idx, 0);
     }
 }
