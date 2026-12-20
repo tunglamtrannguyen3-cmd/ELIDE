@@ -4403,4 +4403,2909 @@ mod tests {
         tree.move_selection(-20);
         assert_eq!(tree.selected_idx, 0);
     }
+}// src/colors.rs
+use crossterm::style::{Attribute, Color};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    #[default]
+    Hakugyokurou,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::Rgb { r, g, b }
+}
+
+// ============================================================
+// NAMED HAKUGYOKUROU COLOR FAMILY
+// ============================================================
+
+pub const PHANTOM_SILVER: Color = rgb(197, 194, 214); // #C5C2D6
+pub const GHOST_LAVENDER: Color = rgb(185, 165, 213); // #B9A5D5
+pub const CHERRY_BLOSSOM: Color = rgb(217, 175, 201); // #D9AFC9
+pub const MOONLIT_BLUE: Color = rgb(169, 196, 216);   // #A9C4D8
+pub const PALE_JADE: Color = rgb(184, 214, 190);      // #B8D6BE
+pub const ANTIQUE_GOLD: Color = rgb(217, 197, 159);   // #D9C59F
+pub const PHANTOM_SHADOW: Color = rgb(37, 38, 49);    // #252631
+pub const NIGHT_GARDEN: Color = rgb(23, 24, 32);      // #171820
+
+// ============================================================
+// FULL HAKUGYOKUROU PALETTE STRUCT
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePalette {
+    // 1. Core interface colors
+    pub bg_main: Color,        // #171820
+    pub bg_secondary: Color,   // #1D1E28
+    pub bg_panel: Color,       // #252631
+    pub surface_elevated: Color,// #2D2D3A
+    pub selection: Color,      // #454052
+    pub hover: Color,          // #343342
+    pub border: Color,         // #393541
+    pub divider: Color,        // #302F3A
+    pub focus_border: Color,   // #C5A8D9
+
+    // 2. Text colors
+    pub text: Color,           // #E3E0EC (Primary text)
+    pub text_secondary: Color, // #B8B3C9
+    pub comment: Color,        // #858296 (Muted text)
+    pub text_disabled: Color,  // #625F70
+    pub placeholder: Color,    // #777487
+    pub link: Color,           // #B9A5D5
+
+    // 3. Syntax highlighting
+    pub keyword: Color,        // #C9A6D9
+    pub function: Color,       // #D9C59F
+    pub variable: Color,       // #D8D5E5
+    pub type_color: Color,     // #A9C4D8
+    pub string: Color,         // #B8D6BE
+    pub number: Color,         // #D9AFC9
+    pub constant: Color,       // #E3C6A8
+    pub macro_color: Color,    // #D9B3C9
+    pub operator: Color,       // #C5C2D6
+    pub attribute: Color,      // #B9A5D5
+    pub punctuation: Color,    // #AAA6B8
+    pub error: Color,          // #E58C9B
+
+    // 4. File explorer
+    pub folder_icon: Color,    // #D9C59F
+    pub rust_file: Color,      // #D9AFC9
+    pub config_file: Color,    // #A9C4D8
+    pub executable: Color,     // #B8D6BE
+    pub selected_file: Color,  // #454052
+    pub modified_file: Color,  // #D9AFC9
+    pub git_status: Color,     // #B8D6BE
+
+    // 5. Terminal
+    pub term_bg: Color,        // #14151D
+    pub term_text: Color,      // #D8D5E5
+    pub term_command: Color,   // #C5A8D9
+    pub term_path: Color,      // #A9C4D8
+    pub term_success: Color,   // #B8D6BE
+    pub term_warning: Color,   // #D9C59F
+    pub term_error: Color,     // #E58C9B
+    pub term_prompt: Color,    // #D9AFC9
+
+    // 6. UI components
+    pub button_primary: Color,      // #A98BC5
+    pub button_primary_text: Color, // #171820
+    pub button_secondary: Color,    // #343342
+    pub button_secondary_text: Color,// #E3E0EC
+    pub input_bg: Color,            // #20212B
+    pub input_border: Color,        // #454052
+    pub checkbox_checked: Color,    // #B9A5D5
+    pub cursor: Color,              // #E6C9DC
+    pub scrollbar: Color,           // #555064
+    pub scrollbar_hover: Color,     // #81758F
+    pub tooltip_bg: Color,          // #302E3B
+
+    // 7. Status & semantic highlights
+    pub accent: Color,         // #B9A5D5 (Ghost Lavender)
+    pub success: Color,        // #9CCBB0
+    pub warning: Color,        // #E2C58D
+    pub info: Color,           // #A9C4D8
+    pub debug: Color,          // #B9A5D5
+    pub hint: Color,           // #D9AFC9 (Cherry Blossom)
+}
+
+pub const HAKUGYOKUROU: ThemePalette = ThemePalette {
+    // 1. Core interface colors
+    bg_main: rgb(23, 24, 32),           // #171820
+    bg_secondary: rgb(29, 30, 40),      // #1D1E28
+    bg_panel: rgb(37, 38, 49),         // #252631
+    surface_elevated: rgb(45, 45, 58), // #2D2D3A
+    selection: rgb(69, 64, 82),        // #454052
+    hover: rgb(52, 51, 66),            // #343342
+    border: rgb(57, 53, 65),           // #393541
+    divider: rgb(48, 47, 58),          // #302F3A
+    focus_border: rgb(197, 168, 217),  // #C5A8D9
+
+    // 2. Text colors
+    text: rgb(227, 224, 236),          // #E3E0EC
+    text_secondary: rgb(184, 179, 201),// #B8B3C9
+    comment: rgb(133, 130, 150),       // #858296
+    text_disabled: rgb(98, 95, 112),   // #625F70
+    placeholder: rgb(119, 116, 135),   // #777487
+    link: rgb(185, 165, 213),          // #B9A5D5
+
+    // 3. Syntax highlighting
+    keyword: rgb(201, 166, 217),       // #C9A6D9
+    function: rgb(217, 197, 159),      // #D9C59F
+    variable: rgb(216, 213, 229),      // #D8D5E5
+    type_color: rgb(169, 196, 216),    // #A9C4D8
+    string: rgb(184, 214, 190),        // #B8D6BE
+    number: rgb(217, 175, 201),        // #D9AFC9
+    constant: rgb(227, 198, 168),      // #E3C6A8
+    macro_color: rgb(217, 179, 201),   // #D9B3C9
+    operator: rgb(197, 194, 214),      // #C5C2D6
+    attribute: rgb(185, 165, 213),     // #B9A5D5
+    punctuation: rgb(170, 166, 184),   // #AAA6B8
+    error: rgb(229, 140, 155),         // #E58C9B
+
+    // 4. File explorer
+    folder_icon: rgb(217, 197, 159),   // #D9C59F
+    rust_file: rgb(217, 175, 201),     // #D9AFC9
+    config_file: rgb(169, 196, 216),   // #A9C4D8
+    executable: rgb(184, 214, 190),    // #B8D6BE
+    selected_file: rgb(69, 64, 82),    // #454052
+    modified_file: rgb(217, 175, 201), // #D9AFC9
+    git_status: rgb(184, 214, 190),    // #B8D6BE
+
+    // 5. Terminal
+    term_bg: rgb(20, 21, 29),          // #14151D
+    term_text: rgb(216, 213, 229),     // #D8D5E5
+    term_command: rgb(197, 168, 217),  // #C5A8D9
+    term_path: rgb(169, 196, 216),     // #A9C4D8
+    term_success: rgb(184, 214, 190),  // #B8D6BE
+    term_warning: rgb(217, 197, 159),  // #D9C59F
+    term_error: rgb(229, 140, 155),    // #E58C9B
+    term_prompt: rgb(217, 175, 201),   // #D9AFC9
+
+    // 6. UI components
+    button_primary: rgb(169, 139, 197),      // #A98BC5
+    button_primary_text: rgb(23, 24, 32),    // #171820
+    button_secondary: rgb(52, 51, 66),       // #343342
+    button_secondary_text: rgb(227, 224, 236),// #E3E0EC
+    input_bg: rgb(32, 33, 43),               // #20212B
+    input_border: rgb(69, 64, 82),           // #454052
+    checkbox_checked: rgb(185, 165, 213),    // #B9A5D5
+    cursor: rgb(230, 201, 220),              // #E6C9DC
+    scrollbar: rgb(85, 80, 100),             // #555064
+    scrollbar_hover: rgb(129, 117, 143),     // #81758F
+    tooltip_bg: rgb(48, 46, 59),             // #302E3B
+
+    // 7. Status & semantic highlights
+    accent: GHOST_LAVENDER,                // #B9A5D5
+    success: rgb(156, 203, 176),             // #9CCBB0
+    warning: rgb(226, 197, 141),             // #E2C58D
+    info: MOONLIT_BLUE,                      // #A9C4D8
+    debug: GHOST_LAVENDER,                   // #B9A5D5
+    hint: CHERRY_BLOSSOM,                    // #D9AFC9
+};
+
+impl Theme {
+    pub fn from_input(_input: &str) -> Self {
+        Theme::Hakugyokurou
+    }
+
+    pub const fn palette(self) -> &'static ThemePalette {
+        &HAKUGYOKUROU
+    }
+}
+
+pub fn palette_for(theme: Theme) -> &'static ThemePalette {
+    theme.palette()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Modified,
+    Saved,
+    Error,
+}
+
+pub fn color_for_status_in(theme: Theme, status: Status) -> Color {
+    let palette = theme.palette();
+    match status {
+        Status::Saved => palette.success,
+        Status::Modified => palette.warning,
+        Status::Error => palette.error,
+    }
+}
+
+pub fn attribute_for_status(status: Status) -> Attribute {
+    match status {
+        Status::Modified | Status::Error => Attribute::Bold,
+        Status::Saved => Attribute::Reset,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hakugyokurou_full_palette() {
+        assert_eq!(Theme::default(), Theme::Hakugyokurou);
+        assert_eq!(palette_for(Theme::Hakugyokurou).bg_main, NIGHT_GARDEN);
+        assert_eq!(palette_for(Theme::Hakugyokurou).bg_panel, PHANTOM_SHADOW);
+        assert_eq!(palette_for(Theme::Hakugyokurou).accent, GHOST_LAVENDER);
+        assert_eq!(palette_for(Theme::Hakugyokurou).hint, CHERRY_BLOSSOM);
+        assert_eq!(palette_for(Theme::Hakugyokurou).operator, PHANTOM_SILVER);
+        assert_eq!(color_for_status_in(Theme::Hakugyokurou, Status::Saved), rgb(156, 203, 176));
+        assert_eq!(color_for_status_in(Theme::Hakugyokurou, Status::Modified), rgb(226, 197, 141));
+        assert_eq!(color_for_status_in(Theme::Hakugyokurou, Status::Error), rgb(229, 140, 155));
+        assert_eq!(attribute_for_status(Status::Modified), Attribute::Bold);
+    }
+}// src/editor.rs
+use anyhow::{Context, Result};
+use arboard::Clipboard;
+use base64::{engine::general_purpose, Engine as _};
+use std::fs;
+use std::io::{self, Write};
+use unicode_width::UnicodeWidthStr;
+use crate::colors::Theme;
+
+pub struct SystemClipboard {
+    ctx: Option<Clipboard>,
+    fallback_buffer: String,
+}
+
+impl SystemClipboard {
+    pub fn new() -> Self {
+        let ctx = Clipboard::new().ok();
+        Self {
+            ctx,
+            fallback_buffer: String::new(),
+        }
+    }
+
+    pub fn set_text(&mut self, text: &str) -> io::Result<()> {
+        self.fallback_buffer = text.to_string();
+
+        if let Some(ref mut clipboard) = self.ctx {
+            if let Err(e) = clipboard.set_text(text) {
+                let _ = writeln!(io::stderr(), "[Warning] arboard clipboard write failed: {}", e);
+            }
+        }
+
+        let b64 = general_purpose::STANDARD.encode(text.as_bytes());
+        let sequence = format!("\x1b]52;c;{}\x07", b64);
+        let mut stdout = io::stdout();
+        stdout.write_all(sequence.as_bytes())?;
+        stdout.flush()?;
+
+        Ok(())
+    }
+
+    pub fn get_text(&mut self) -> String {
+        if let Some(ref mut clipboard) = self.ctx {
+            match clipboard.get_text() {
+                Ok(text) if !text.is_empty() => return text,
+                _ => {}
+            }
+        }
+        self.fallback_buffer.clone()
+    }
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct Cursor {
+    pub row: usize,
+    pub col: usize, // Character index in current line
+}
+
+pub struct Editor {
+    pub filename: Option<String>,
+    pub lines: Vec<String>,
+    pub cursor: Cursor,
+    pub is_dirty: bool,
+    pub row_offset: usize,
+    pub col_offset: usize, // Measured in visual terminal columns
+    pub current_theme: Theme,
+}
+
+impl Editor {
+    pub fn new() -> Self {
+        Self {
+            filename: None,
+            lines: vec![String::new()],
+            cursor: Cursor { row: 0, col: 0 },
+            is_dirty: false,
+            row_offset: 0,
+            col_offset: 0,
+            current_theme: Theme::default(),
+        }
+    }
+
+    pub fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+        s.char_indices()
+            .nth(char_idx)
+            .map(|(idx, _)| idx)
+            .unwrap_or_else(|| s.len())
+    }
+
+    /// Calculates the visual terminal column width up to the cursor,
+    /// correctly accounting for 2-column CJK ideographs and emojis.
+    pub fn visual_cursor_col(&self) -> usize {
+        if let Some(line) = self.lines.get(self.cursor.row) {
+            line.chars()
+                .take(self.cursor.col)
+                .map(|c| {
+                    let mut buf = [0; 4];
+                    let str_slice = c.encode_utf8(&mut buf);
+                    UnicodeWidthStr::width(str_slice)
+                })
+                .sum()
+        } else {
+            0
+        }
+    }
+
+    pub fn scroll_into_view(&mut self, visible_width: usize, visible_height: usize) {
+        if visible_height == 0 || visible_width == 0 {
+            return;
+        }
+
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.cursor.row = self.cursor.row.min(self.lines.len() - 1);
+
+        if self.cursor.row < self.row_offset {
+            self.row_offset = self.cursor.row;
+        } else if self.cursor.row >= self.row_offset + visible_height {
+            self.row_offset = self.cursor.row.saturating_sub(visible_height) + 1;
+        }
+
+        let visual_col = self.visual_cursor_col();
+        if visual_col < self.col_offset {
+            self.col_offset = visual_col;
+        } else if visual_col >= self.col_offset + visible_width {
+            self.col_offset = visual_col.saturating_sub(visible_width) + 1;
+        }
+    }
+
+   // In src/editor.rs — replace ratatui::text::{Line, Span} return type with:
+pub fn render_visible_lines(
+    &mut self,
+    width: usize,
+    height: usize,
+) -> Vec<(String, String)> {
+    self.scroll_into_view(width, height);
+
+    self.lines
+        .iter()
+        .enumerate()
+        .skip(self.row_offset)
+        .take(height)
+        .map(|(i, l)| {
+            let mut current_width = 0;
+            let mut display_str = String::new();
+
+            for c in l.chars() {
+                let mut buf = [0; 4];
+                let char_width = UnicodeWidthStr::width(c.encode_utf8(&mut buf));
+
+                if current_width >= self.col_offset + width {
+                    break;
+                }
+                if current_width >= self.col_offset {
+                    display_str.push(c);
+                }
+                current_width += char_width;
+            }
+
+            (format!("{:3} │ ", i + 1), display_str)
+        })
+        .collect()
+}
+
+    pub fn open(&mut self, path: &str) -> Result<()> {
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read file: {}", path))?;
+
+        self.lines = if content.is_empty() {
+            vec![String::new()]
+        } else {
+            content.replace("\r\n", "\n").lines().map(|s| s.to_string()).collect()
+        };
+
+        self.filename = Some(path.to_string());
+        self.cursor = Cursor { row: 0, col: 0 };
+        self.row_offset = 0;
+        self.col_offset = 0;
+        self.is_dirty = false;
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<String> {
+        if let Some(ref path) = self.filename {
+            let mut content = self.lines.join("\n");
+            content.push('\n');
+
+            fs::write(path, content)
+                .with_context(|| format!("Failed to save file: {}", path))?;
+            self.is_dirty = false;
+            Ok(format!("Saved to {}", path))
+        } else {
+            Ok("No file name provided. Use 'new <filename>' or 'save <filename>'".to_string())
+        }
+    }
+
+    pub fn insert_char(&mut self, c: char) {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.cursor.row = self.cursor.row.min(self.lines.len() - 1);
+        let line = &mut self.lines[self.cursor.row];
+        let max_col = line.chars().count();
+        self.cursor.col = self.cursor.col.min(max_col);
+
+        let byte_idx = Self::char_to_byte_idx(line, self.cursor.col);
+        line.insert(byte_idx, c);
+        self.cursor.col += 1;
+        self.is_dirty = true;
+    }
+
+    pub fn insert_tab(&mut self) {
+        for _ in 0..4 {
+            self.insert_char(' ');
+        }
+    }
+
+    pub fn insert_newline(&mut self) {
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+            self.cursor.row = 0;
+            self.cursor.col = 0;
+            return;
+        }
+        self.cursor.row = self.cursor.row.min(self.lines.len() - 1);
+        let current_line = &mut self.lines[self.cursor.row];
+        let max_col = current_line.chars().count();
+        self.cursor.col = self.cursor.col.min(max_col);
+
+        let byte_idx = Self::char_to_byte_idx(current_line, self.cursor.col);
+        let remainder = current_line.split_off(byte_idx);
+        self.lines.insert(self.cursor.row + 1, remainder);
+        self.cursor.row += 1;
+        self.cursor.col = 0;
+        self.is_dirty = true;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        self.cursor.row = self.cursor.row.min(self.lines.len() - 1);
+
+        if self.cursor.col > 0 {
+            let line = &mut self.lines[self.cursor.row];
+            let target_char_idx = self.cursor.col - 1;
+
+            if let Some((byte_idx, _)) = line.char_indices().nth(target_char_idx) {
+                line.remove(byte_idx);
+                self.cursor.col -= 1;
+                self.is_dirty = true;
+            }
+        } else if self.cursor.row > 0 {
+            let current_line = self.lines.remove(self.cursor.row);
+            self.cursor.row -= 1;
+            self.cursor.col = self.lines[self.cursor.row].chars().count();
+            self.lines[self.cursor.row].push_str(&current_line);
+            self.is_dirty = true;
+        }
+    }
+
+    pub fn delete_char(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        self.cursor.row = self.cursor.row.min(self.lines.len() - 1);
+        let line_char_count = self.lines[self.cursor.row].chars().count();
+
+        if self.cursor.col < line_char_count {
+            let line = &mut self.lines[self.cursor.row];
+            if let Some((byte_idx, _)) = line.char_indices().nth(self.cursor.col) {
+                line.remove(byte_idx);
+                self.is_dirty = true;
+            }
+        } else if self.cursor.row + 1 < self.lines.len() {
+            let next_line = self.lines.remove(self.cursor.row + 1);
+            self.lines[self.cursor.row].push_str(&next_line);
+            self.is_dirty = true;
+        }
+    }
+
+    pub fn move_cursor(&mut self, row_delta: isize, col_delta: isize) {
+        if self.lines.is_empty() {
+            return;
+        }
+
+        if row_delta != 0 {
+            let new_row = (self.cursor.row as isize + row_delta).clamp(0, self.lines.len() as isize - 1);
+            self.cursor.row = new_row as usize;
+            let max_col = self.lines[self.cursor.row].chars().count();
+            self.cursor.col = self.cursor.col.min(max_col);
+        }
+
+        if col_delta < 0 {
+            for _ in 0..col_delta.unsigned_abs() {
+                if self.cursor.col > 0 {
+                    self.cursor.col -= 1;
+                } else if self.cursor.row > 0 {
+                    self.cursor.row -= 1;
+                    self.cursor.col = self.lines[self.cursor.row].chars().count();
+                }
+            }
+        } else if col_delta > 0 {
+            for _ in 0..col_delta {
+                let max_col = self.lines[self.cursor.row].chars().count();
+                if self.cursor.col < max_col {
+                    self.cursor.col += 1;
+                } else if self.cursor.row + 1 < self.lines.len() {
+                    self.cursor.row += 1;
+                    self.cursor.col = 0;
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// UNIT TESTS
+// ==========================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_char_to_byte_idx() {
+        let s = "hello世界";
+        assert_eq!(Editor::char_to_byte_idx(s, 0), 0);
+        assert_eq!(Editor::char_to_byte_idx(s, 5), 5); // 'o'
+        assert_eq!(Editor::char_to_byte_idx(s, 6), 8); // '界' starts at byte 8
+        assert_eq!(Editor::char_to_byte_idx(s, 100), s.len());
+    }
+
+    #[test]
+    fn test_editor_new() {
+        let editor = Editor::new();
+        assert_eq!(editor.lines.len(), 1);
+        assert_eq!(editor.lines[0], "");
+        assert_eq!(editor.cursor.row, 0);
+        assert_eq!(editor.cursor.col, 0);
+        assert!(!editor.is_dirty);
+    }
+
+    #[test]
+    fn test_insert_and_backspace() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        editor.insert_char('b');
+        assert_eq!(editor.lines[0], "ab");
+        assert_eq!(editor.cursor.col, 2);
+        assert!(editor.is_dirty);
+
+        editor.backspace();
+        assert_eq!(editor.lines[0], "a");
+        assert_eq!(editor.cursor.col, 1);
+    }
+
+    #[test]
+    fn test_insert_newline() {
+        let mut editor = Editor::new();
+        editor.insert_char('h');
+        editor.insert_char('i');
+        editor.insert_newline();
+        editor.insert_char('t');
+        
+        assert_eq!(editor.lines.len(), 2);
+        assert_eq!(editor.lines[0], "hi");
+        assert_eq!(editor.lines[1], "t");
+        assert_eq!(editor.cursor.row, 1);
+        assert_eq!(editor.cursor.col, 1);
+    }
+
+    #[test]
+    fn test_insert_tab() {
+        let mut editor = Editor::new();
+        editor.insert_tab();
+        assert_eq!(editor.lines[0], "    ");
+        assert_eq!(editor.cursor.col, 4);
+    }
+
+    #[test]
+    fn test_delete_char() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        editor.insert_char('b');
+        editor.move_cursor(0, -2);
+        editor.delete_char();
+        assert_eq!(editor.lines[0], "b");
+    }
+
+    #[test]
+    fn test_move_cursor() {
+        let mut editor = Editor::new();
+        editor.lines = vec!["line1".to_string(), "line2".to_string()];
+        editor.cursor = Cursor { row: 0, col: 0 };
+
+        editor.move_cursor(1, 0);
+        assert_eq!(editor.cursor.row, 1);
+        assert_eq!(editor.cursor.col, 0);
+
+        editor.move_cursor(-1, 0);
+        assert_eq!(editor.cursor.row, 0);
+    }
+
+    #[test]
+    fn test_visual_cursor_col() {
+        let mut editor = Editor::new();
+        editor.lines = vec!["rust🦀中文".to_string()];
+        editor.cursor = Cursor { row: 0, col: 6 }; // after r-u-s-t-🦀-中
+        // r(1)u(1)s(1)t(1) + 🦀(2) + 中(2) = 8 visual columns
+        assert_eq!(editor.visual_cursor_col(), 8);
+    }
+
+    #[test]
+    fn test_system_clipboard_fallback() {
+        let mut clip = SystemClipboard::new();
+        clip.fallback_buffer = "test_clipboard".to_string();
+        assert_eq!(clip.get_text(), "test_clipboard");
+    }
+}// src/lsp.rs
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+
+// ==========================================
+// 1. DIAGNOSTICS STRUCTURE
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub line: usize,
+    pub message: String,
+    pub severity: Option<u8>,
+}
+
+// ==========================================
+// 2. LSP WRITER (Background Stdin Pipe Manager)
+// ==========================================
+
+#[derive(Clone)]
+pub struct LspWriter {
+    tx: mpsc::UnboundedSender<Value>,
+}
+
+impl LspWriter {
+    /// Spawns a dedicated background task owning `stdin` so the pipe is never dropped.
+    pub fn spawn(mut stdin: tokio::process::ChildStdin) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                let msg_str = msg.to_string();
+                let payload = format!("Content-Length: {}\r\n\r\n{}", msg_str.len(), msg_str);
+
+                if stdin.write_all(payload.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                    break; // Process terminated or pipe closed
+                }
+            }
+        });
+
+        Self { tx }
+    }
+
+    /// Non-blocking method to queue JSON-RPC payloads to the LSP server.
+    pub fn send(&self, msg: Value) -> Result<()> {
+        self.tx.send(msg)?;
+        Ok(())
+    }
+}
+
+// ==========================================
+// 3. LSP CLIENT & MANAGEMENT
+// ==========================================
+
+pub struct LspClient {
+    pub server_name: String,
+    pub language_id: String,
+    child: Option<Child>,
+    writer: Option<LspWriter>,
+    next_id: Arc<AtomicU64>,
+    opened_uris: Arc<Mutex<HashSet<String>>>,
+}
+
+impl LspClient {
+    pub fn new() -> Self {
+        Self {
+            server_name: "Disconnected".to_string(),
+            language_id: "plaintext".to_string(),
+            child: None,
+            writer: None,
+            next_id: Arc::new(AtomicU64::new(1)),
+            opened_uris: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    /// Initializes the LSP at the workspace (directory) level for a specific language.
+    pub async fn init_workspace(
+        &mut self,
+        lsp_cmd: &str,
+        language_id: &str,
+        workspace_dir: &str,
+        diag_tx: mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) -> Result<()> {
+        // 1. Gracefully shutdown old process if one exists
+        if let Some(ref writer) = self.writer {
+            let shutdown_id = self.next_id.fetch_add(1, Ordering::SeqCst);
+            let _ = writer.send(json!({
+                "jsonrpc": "2.0",
+                "id": shutdown_id,
+                "method": "shutdown",
+                "params": null
+            }));
+            let _ = writer.send(json!({
+                "jsonrpc": "2.0",
+                "method": "exit",
+                "params": null
+            }));
+        }
+
+        if let Some(mut old_child) = self.child.take() {
+            tokio::select! {
+                _ = old_child.wait() => {}
+                _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                    let _ = old_child.kill().await;
+                }
+            }
+        }
+
+        if let Ok(mut opened) = self.opened_uris.lock() {
+            opened.clear();
+        }
+
+        // 2. Safely tokenize command string (respecting quotes & spaces)
+        let tokens = parse_cli_tokens(lsp_cmd);
+        let program = tokens
+            .first()
+            .cloned()
+            .ok_or_else(|| anyhow!("Empty LSP command provided"))?;
+        let args: Vec<String> = tokens.into_iter().skip(1).collect();
+
+        // 3. Spawn LSP process (Redirect stderr to log file for debugging)
+        let stderr_file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("elide_debug.log")
+            .unwrap_or_else(|_| std::fs::File::create("/dev/null").unwrap());
+
+        let mut child = Command::new(&program)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(stderr_file))
+            .spawn()
+            .map_err(|e| {
+                self.server_name = format!("Failed to launch {}", program);
+                anyhow!("Failed to spawn LSP process '{}': {}", lsp_cmd, e)
+            })?;
+
+        self.server_name = lsp_cmd.to_string();
+        self.language_id = language_id.to_string();
+        
+        let active_lang = language_id.to_string();
+
+        let stdin = child.stdin.take().expect("Failed to open stdin");
+        let stdout = child.stdout.take().expect("Failed to open stdout");
+
+        self.child = Some(child);
+
+        // 4. Spawn background writer
+        let writer = LspWriter::spawn(stdin);
+        self.writer = Some(writer.clone());
+
+        let root_uri = get_file_uri(workspace_dir);
+        let init_id = self.next_id.fetch_add(1, Ordering::SeqCst);
+
+        // --- STEP 1: Send initialize request ---
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": init_id,
+            "method": "initialize",
+            "params": {
+                "processId": std::process::id(),
+                "rootUri": root_uri,
+                "workspaceFolders": [{
+                    "uri": &root_uri,
+                    "name": "workspace"
+                }],
+                "capabilities": {
+                    "workspace": {
+                        "workspaceFolders": true
+                    },
+                    "textDocument": {
+                        "synchronization": {
+                            "dynamicRegistration": false,
+                            "willSave": false,
+                            "willSaveWaitUntil": false,
+                            "didSave": false
+                        },
+                        "publishDiagnostics": {
+                            "relatedInformation": true
+                        }
+                    }
+                }
+            }
+        });
+        writer.send(init_req)?;
+
+        // --- STEP 2: Wait for initialization response with a 5-second timeout ---
+        let mut reader = BufReader::new(stdout);
+        let init_future = async {
+            loop {
+                let msg = read_lsp_message(&mut reader).await?;
+                if let Ok(json) = serde_json::from_slice::<Value>(&msg) {
+                    if json.get("id").and_then(|id| id.as_u64()) == Some(init_id) {
+                        break;
+                    }
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+
+        tokio::time::timeout(Duration::from_secs(5), init_future)
+            .await
+            .map_err(|_| anyhow!("LSP initialization timed out after 5 seconds"))??;
+
+        // --- STEP 3: Send initialized notification ---
+        let initialized_notif = json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        });
+        writer.send(initialized_notif)?;
+
+        // --- STEP 3.5: Automatically open all matching workspace files and track URIs ---
+        let workspace_path = std::path::PathBuf::from(workspace_dir);
+        let target_lang = active_lang.clone();
+        let writer_clone = writer.clone();
+        let opened_uris_clone = Arc::clone(&self.opened_uris);
+        
+        tokio::spawn(async move {
+            let walker = ignore::WalkBuilder::new(&workspace_path)
+                .hidden(true)
+                .git_ignore(true)
+                .build();
+
+            for entry in walker.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    let path_str = path.to_string_lossy();
+                    if path_str.contains("/target/") || path_str.contains("/node_modules/") || path_str.contains("/.git/") {
+                        continue;
+                    }
+
+                    if get_language_id(&path_str) == target_lang {
+                        if let Ok(content) = std::fs::read_to_string(path) {
+                            let file_uri = get_file_uri(&path_str);
+                            let did_open_req = json!({
+                                "jsonrpc": "2.0",
+                                "method": "textDocument/didOpen",
+                                "params": {
+                                    "textDocument": {
+                                        "uri": file_uri.clone(),
+                                        "languageId": target_lang,
+                                        "version": 1,
+                                        "text": content
+                                    }
+                                }
+                            });
+                            if writer_clone.send(did_open_req).is_ok() {
+                                if let Ok(mut opened) = opened_uris_clone.lock() {
+                                    opened.insert(file_uri);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // --- STEP 4: Start background diagnostic listener ---
+        tokio::spawn(async move {
+            while let Ok(body) = read_lsp_message(&mut reader).await {
+                if let Ok(json) = serde_json::from_slice::<Value>(&body) {
+                    if json.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics") {
+                        if let Some(uri_str) = json.pointer("/params/uri").and_then(|u| u.as_str()) {
+                            let file_path = match url::Url::parse(uri_str) {
+                                Ok(url) => url.to_file_path().unwrap_or_else(|_| std::path::PathBuf::from(uri_str)),
+                                Err(_) => std::path::PathBuf::from(uri_str.strip_prefix("file://").unwrap_or(uri_str)),
+                            };
+                            
+                            let path_lossy = file_path.to_string_lossy();
+                            if get_language_id(&path_lossy) != active_lang {
+                                continue;
+                            }
+
+                            let file_uri = uri_str.to_string();
+
+                            if let Some(diags_array) = json.pointer("/params/diagnostics").and_then(|d| d.as_array()) {
+                                let parsed_diags: Vec<Diagnostic> = diags_array.iter().map(|d| {
+                                    let line = d.pointer("/range/start/line")
+                                        .and_then(|l| l.as_u64())
+                                        .unwrap_or(0) as usize + 1;
+                                    
+                                    let message = d.get("message")
+                                        .and_then(|m| m.as_str())
+                                        .unwrap_or("Unknown error")
+                                        .to_string();
+                                        
+                                    let severity = d.get("severity")
+                                        .and_then(|s| s.as_u64())
+                                        .map(|n| n as u8);
+                                        
+                                    Diagnostic { 
+                                        line, 
+                                        message, 
+                                        severity 
+                                    }
+                                }).collect();
+
+                                let _ = diag_tx.send((file_uri, parsed_diags));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Called when the user opens a specific file in the editor (guarded against duplicate opens)
+    pub fn open_file(&mut self, filename: &str, text: &str) -> Result<()> {
+        if get_language_id(filename) != self.language_id {
+            return Ok(());
+        }
+
+        let uri = get_file_uri(filename);
+        if let Ok(mut opened) = self.opened_uris.lock() {
+            if opened.contains(&uri) {
+                return self.notify_change(filename, 1, text);
+            }
+            opened.insert(uri.clone());
+        }
+
+        let did_open_req = json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": get_language_id(filename),
+                    "version": 1,
+                    "text": text
+                }
+            }
+        });
+
+        if let Some(writer) = &self.writer {
+            writer.send(did_open_req)?;
+        }
+        Ok(())
+    }
+
+    /// Called when the user types/modifies the file
+    pub fn notify_change(&self, filename: &str, version: u32, text: &str) -> Result<()> {
+        if get_language_id(filename) != self.language_id {
+            return Ok(());
+        }
+
+        let did_change_req = json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {
+                    "uri": get_file_uri(filename),
+                    "version": version
+                },
+                "contentChanges": [
+                    { "text": text }
+                ]
+            }
+        });
+
+        if let Some(writer) = &self.writer {
+            writer.send(did_change_req)?;
+        }
+        
+        Ok(())
+    }
+}
+
+impl Drop for LspClient {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+impl Default for LspClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ==========================================
+// 4. DIRECTORY SCANNING & LANGUAGE IDENTIFICATION
+// ==========================================
+
+pub fn detect_workspace_language(dir: &str) -> Option<&'static str> {
+    let path = Path::new(dir);
+    let mut ext_counts: HashMap<&'static str, usize> = HashMap::new();
+
+    fn visit_dirs(dir: &Path, counts: &mut HashMap<&'static str, usize>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    if name.starts_with('.') || name == "target" || name == "node_modules" || name == "build" {
+                        continue;
+                    }
+                    visit_dirs(&path, counts);
+                } else if path.is_file() {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    let dummy_file = format!("f.{}", ext);
+                    let lang = get_language_id(&dummy_file);
+                    if lang != "plaintext" {
+                        *counts.entry(lang).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    visit_dirs(path, &mut ext_counts);
+
+    ext_counts
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .map(|(lang, _)| lang)
+}
+
+async fn read_lsp_message<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> Result<Vec<u8>> {
+    let mut len = 0;
+    loop {
+        let mut header_line = String::new();
+        if reader.read_line(&mut header_line).await? == 0 {
+            return Err(anyhow!("LSP stream closed prematurely"));
+        }
+        
+        let header_line = header_line.trim();
+        if header_line.is_empty() {
+            break;
+        }
+        
+        if header_line.to_lowercase().starts_with("content-length:") {
+            if let Some(len_str) = header_line.split(':').nth(1) {
+                len = len_str.trim().parse::<usize>()?;
+            }
+        }
+    }
+
+    if len == 0 {
+        return Err(anyhow!("Missing or invalid Content-Length header"));
+    }
+
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).await?;
+    
+    Ok(body)
+}
+
+fn get_file_uri(filename: &str) -> String {
+    let file_path = std::fs::canonicalize(filename)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(filename));
+    url::Url::from_file_path(file_path)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| format!("file://{}", filename))
+}
+
+pub fn get_language_id(filename: &str) -> &'static str {
+    let path = Path::new(filename);
+    let file_name = path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(filename)
+        .to_lowercase();
+    
+    if file_name.ends_with("dockerfile") || file_name.starts_with("dockerfile.") {
+        return "dockerfile";
+    }
+    if file_name == "makefile" || file_name.ends_with(".mk") {
+        return "makefile";
+    }
+    if file_name == "jenkinsfile" {
+        return "jenkinsfile";
+    }
+    if file_name == "cmakelists.txt" {
+        return "cmake";
+    }
+
+    let ext = file_name.rsplit('.').next().unwrap_or("");
+    match ext {
+        "rs" => "rust",
+        "zig" => "zig",
+        "c" => "c",
+        "cpp" | "cxx" | "cc" | "h" | "hpp" => "cpp",
+        "go" => "go",
+        "d" | "di" => "d",
+        "nim" => "nim",
+        "v" => "v",
+        "asm" | "s" | "S" => "assembly",
+        "gd" => "gdscript",
+        "cs" => "csharp",
+        "glsl" | "vert" | "frag" | "geom" | "comp" => "glsl",
+        "hlsl" | "fx" | "hlsli" => "hlsl",
+        "wgsl" => "wgsl",
+        "shader" => "unity-shader",
+        "brres" | "gsh" => "graphics-resource", 
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "scala" | "sc" => "scala",
+        "swift" => "swift",
+        "oc" | "m" | "mm" => "objective-c",
+        "adb" | "ads" | "ada" | "gpr" => "ada",
+        "py" | "pyw" => "python",
+        "rb" | "rbw" | "gemspec" => "ruby",
+        "php" => "php",
+        "pl" | "pm" | "t" => "perl",
+        "lua" => "lua",
+        "tcl" => "tcl",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "scss" => "scss",
+        "less" => "less",
+        "svelte" => "svelte",
+        "vue" => "vue",
+        "astro" => "astro",
+        "graphql" | "gql" => "graphql",
+        "hs" | "lhs" => "haskell",
+        "ml" | "mli" => "ocaml",
+        "ex" | "exs" => "elixir",
+        "erl" | "hrl" => "erlang",
+        "clj" | "cljs" | "edn" => "clojure",
+        "gleam" => "gleam",
+        "jl" => "julia",
+        "r" | "rmd" => "r",
+        "sol" => "solidity",
+        "move" => "move",
+        "sh" | "bash" | "zsh" => "bash",
+        "ps1" | "psm1" => "powershell",
+        "json" | "jsonc" => "json",
+        "yaml" | "yml" => "yaml",
+        "toml" => "toml",
+        "ini" | "cfg" | "conf" => "ini",
+        "xml" | "xsd" | "xsl" => "xml",
+        "tf" | "tfvars" => "terraform",
+        "proto" => "protobuf",
+        "env" => "dotenv",
+        "cmake" => "cmake",
+        "nix" => "nix",
+        "dockerfile" | "docker" => "dockerfile",
+        "wit" => "wit",
+        "sql" => "sql",
+        "csv" => "csv",
+        "tsv" => "tsv",
+        "md" | "markdown" => "markdown",
+        "tex" | "latex" => "latex",
+        "rst" => "restructuredtext",
+        "asciidoc" | "adoc" => "asciidoc",
+        "org" => "org",
+        "diff" | "patch" => "diff",
+        "f" | "f90" | "f95" | "for" | "f03" => "fortran",
+        "cbl" | "cob" | "cpy" => "cobol",
+        "pas" | "pp" | "inc" => "pascal",
+        "elm" => "elm",
+        "purs" => "purescript",
+        "re" | "rei" => "reasonml",
+        "cr" => "crystal",
+        "odin" => "odin",
+        "chpl" => "chapel",
+        "idr" => "idris",
+        "agda" => "agda",
+        "fth" | "4th" => "forth",
+        "scm" | "ss" => "scheme",
+        "lisp" | "cl" => "common-lisp",
+        "raku" | "pm6" => "raku",
+        "st" => "smalltalk",
+        "vala" | "vapi" => "vala",
+        "hx" => "haxe",
+        _ => "plaintext",
+    }
+}
+
+/// Helper to split command strings while respecting quoted sentences and paths
+fn parse_cli_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+
+    for c in input.chars() {
+        match c {
+            '"' | '\'' => {
+                in_quotes = !in_quotes;
+            }
+            ' ' | '\t' if !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(current.clone());
+                    current.clear();
+                }
+            }
+            _ => {
+                current.push(c);
+            }
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+// ==========================================
+// UNIT TESTS
+// ==========================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_cli_tokens() {
+        let input = "rust-analyzer --log-file 'log.txt' \"some arg\"";
+        let tokens = parse_cli_tokens(input);
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0], "rust-analyzer");
+        assert_eq!(tokens[1], "--log-file");
+        assert_eq!(tokens[2], "log.txt");
+        assert_eq!(tokens[3], "some arg");
+    }
+
+    #[test]
+    fn test_get_language_id() {
+        assert_eq!(get_language_id("main.rs"), "rust");
+        assert_eq!(get_language_id("script.py"), "python");
+        assert_eq!(get_language_id("Dockerfile"), "dockerfile");
+        assert_eq!(get_language_id("CMakeLists.txt"), "cmake");
+        assert_eq!(get_language_id("unknown.xyz"), "plaintext");
+    }
+
+    #[test]
+    fn test_get_file_uri() {
+        let uri = get_file_uri("Cargo.toml");
+        assert!(uri.starts_with("file://"));
+    }
+}// src/main.rs
+#![warn(clippy::all, clippy::perf)]
+
+mod colors;
+mod editor;
+mod lsp;
+mod palette;
+mod process;
+use colors::{
+    palette_for, ANTIQUE_GOLD, CHERRY_BLOSSOM, GHOST_LAVENDER, MOONLIT_BLUE, NIGHT_GARDEN,
+    PALE_JADE, PHANTOM_SHADOW, PHANTOM_SILVER,
+};
+use anyhow::Result;
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    event::{KeyCode, KeyModifiers},
+    queue,
+    style::{Attribute, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
+    terminal::{size as term_size, Clear, ClearType},
+};
+use editor::{Cursor, Editor, SystemClipboard};
+use lsp::{Diagnostic, LspClient};
+use palette::{Palette, PaletteAction};
+use process::{poll_event, InputEvent, KernelTracer, RecoveryCache, TerminalGuard};
+use std::{
+    collections::HashMap,
+    io::{stdout, Write},
+    path::Path,
+    time::Duration,
+};
+use tokio::sync::mpsc;
+
+struct AppState {
+    editor: Editor,
+    palette: Palette,
+    lsp_client: LspClient,
+    current_diagnostics: HashMap<String, Vec<Diagnostic>>,
+    command_history: Vec<(String, bool)>,
+    clipboard: String,
+    doc_version: u32,
+    buffer_cache: HashMap<String, (Vec<String>, bool)>,
+    recovery_cache: RecoveryCache,
+    pub should_exit: bool,
+    pub show_lsp_pane: bool,
+    pub term_scroll: usize,
+    pub last_editor_height: usize,
+}
+
+impl AppState {
+    fn new() -> Self {
+        Self {
+            editor: Editor::new(),
+            palette: Palette::new(),
+            lsp_client: LspClient::new(),
+            current_diagnostics: HashMap::new(),
+            command_history: Vec::new(),
+            clipboard: String::new(),
+            doc_version: 1,
+            buffer_cache: HashMap::new(),
+            recovery_cache: RecoveryCache::new(),
+            should_exit: false,
+            show_lsp_pane: false,
+            term_scroll: 0,
+            last_editor_height: 20,
+        }
+    }
+
+    fn normalize_path(path_str: &str) -> String {
+        std::fs::canonicalize(path_str)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| path_str.to_string())
+    }
+
+    fn push_history(&mut self, msg: String, success: bool) {
+        self.command_history.push((msg, success));
+        self.term_scroll = 0;
+    }
+
+    fn scroll(&mut self, delta: isize) {
+        if self.palette.is_active {
+            self.term_scroll = if delta < 0 {
+                self.term_scroll.saturating_add(delta.unsigned_abs())
+            } else {
+                self.term_scroll.saturating_sub(delta as usize)
+            };
+        } else {
+            self.editor.move_cursor(delta, 0);
+        }
+    }
+
+    fn cache_current_buffer(&mut self) {
+        if let Some(ref filename) = self.editor.filename {
+            let key = Self::normalize_path(filename);
+            self.buffer_cache
+                .insert(key, (self.editor.lines.clone(), self.editor.is_dirty));
+            if self.editor.is_dirty {
+                let _ = self
+                    .recovery_cache
+                    .write_recovery_cache(filename, &self.editor.lines);
+            }
+        }
+    }
+
+    fn sync_buffer_to_lsp(&mut self) {
+        if let Some(ref filename) = self.editor.filename {
+            self.doc_version += 1;
+            let full_text = self.editor.lines.join("\n");
+            let _ = self
+                .lsp_client
+                .notify_change(filename, self.doc_version, &full_text);
+        }
+    }
+
+    fn set_active_buffer(&mut self, path: String, lines: Vec<String>, dirty: bool) {
+        self.editor.filename = Some(path.clone());
+        self.editor.lines = lines.clone();
+        self.editor.cursor = Cursor { row: 0, col: 0 };
+        self.editor.row_offset = 0;
+        self.editor.col_offset = 0;
+        self.editor.is_dirty = dirty;
+        self.buffer_cache.insert(path, (lines, dirty));
+    }
+
+    fn open_buffered_file(&mut self, path_str: &str) -> Result<()> {
+        self.cache_current_buffer();
+        let path = Self::normalize_path(path_str);
+        let full_text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = self.lsp_client.open_file(&path, &full_text);
+
+        if let Some((lines, dirty)) = self
+            .buffer_cache
+            .get(&path)
+            .map(|(l, d)| (l.clone(), *d))
+        {
+            self.set_active_buffer(path, lines, dirty);
+        } else if let Some(lines) = self.recovery_cache.load_recovery_cache(&path) {
+            self.set_active_buffer(path.clone(), lines, true);
+            self.push_history(format!("Recovered unsaved cache for {}", path), true);
+        } else {
+            self.editor.open(&path)?;
+            let lines = self.editor.lines.clone();
+            let dirty = self.editor.is_dirty;
+            self.set_active_buffer(path, lines, dirty);
+        }
+
+        self.sync_buffer_to_lsp();
+        Ok(())
+    }
+
+    fn new_buffered_file(&mut self, path_str: &str) -> Result<()> {
+        self.cache_current_buffer();
+        let path = Self::normalize_path(path_str);
+        if Path::new(&path).exists() {
+            return self.open_buffered_file(&path);
+        }
+        self.set_active_buffer(path.clone(), vec![String::new()], true);
+        self.doc_version += 1;
+        let _ = self.lsp_client.open_file(&path, "");
+        Ok(())
+    }
+
+    fn save_all_buffers(&mut self) -> Result<String, String> {
+        self.cache_current_buffer();
+        if self.buffer_cache.is_empty() {
+            let res = self.editor.save().map_err(|e| e.to_string());
+            if res.is_ok() {
+                if let Some(ref fname) = self.editor.filename {
+                    self.recovery_cache.clear_recovery_cache(fname);
+                }
+            }
+            return res;
+        }
+
+        let mut saved_count = 0;
+        for (path_str, (lines, _)) in &self.buffer_cache {
+            let mut content = lines.join("\n");
+            content.push('\n');
+            std::fs::write(path_str, content)
+                .map_err(|e| format!("Failed to save {}: {}", path_str, e))?;
+            self.recovery_cache.clear_recovery_cache(path_str);
+            saved_count += 1;
+        }
+        for (_, dirty) in self.buffer_cache.values_mut() {
+            *dirty = false;
+        }
+        self.editor.is_dirty = false;
+        Ok(format!("Successfully saved {} buffer(s) to disk.", saved_count))
+    }
+
+    fn copy_to_clipboard(&mut self, text: String, ok_msg: &str) {
+        self.clipboard = text.clone();
+        let mut clip = SystemClipboard::new();
+        let (msg, ok) = match clip.set_text(&text) {
+            Ok(_) => (ok_msg.to_string(), true),
+            Err(e) => (format!("Copied internally (warn: {})", e), false),
+        };
+        self.push_history(msg, ok);
+    }
+
+    async fn handle_key_input(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+        diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) -> bool {
+        if process::is_esc(&key) {
+            if self.palette.is_active {
+                self.palette.is_active = false;
+                self.term_scroll = 0;
+            }
+        } else if process::is_alt_t(&key) {
+            self.palette.is_active = !self.palette.is_active;
+            if !self.palette.is_active {
+                self.term_scroll = 0;
+            }
+        } else if process::is_alt_l(&key) {
+            self.show_lsp_pane = !self.show_lsp_pane;
+        } else if self.palette.is_active {
+            self.handle_terminal_input(key, diag_tx).await;
+        } else {
+            self.handle_editor_input(key);
+        }
+        true
+    }
+
+    fn handle_paste_input(&mut self, pasted_text: &str) {
+        if self.palette.is_active {
+            self.palette.input_buffer.push_str(pasted_text);
+        } else if self.editor.filename.is_some() {
+            for c in pasted_text.chars() {
+                if c == '\n' {
+                    self.editor.insert_newline();
+                } else {
+                    self.editor.insert_char(c);
+                }
+            }
+            self.sync_buffer_to_lsp();
+        }
+    }
+
+    async fn handle_terminal_input(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+        diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) {
+        let step = self.last_editor_height.max(1);
+        match key.code {
+            KeyCode::PageUp => self.scroll(-(step as isize)),
+            KeyCode::PageDown => self.scroll(step as isize),
+            KeyCode::Enter => {
+                let action = self.palette.parse_command(self.editor.filename.as_deref());
+                match action {
+                    PaletteAction::Quit => self.should_exit = true,
+                    PaletteAction::SaveAndQuit => match self.save_all_buffers() {
+                        Ok(m) => {
+                            self.push_history(m, true);
+                            self.should_exit = true;
+                        }
+                        Err(e) => self.push_history(format!("Save Error (Abort Exit): {}", e), false),
+                    },
+                    PaletteAction::SaveAll => match self.save_all_buffers() {
+                        Ok(m) => self.push_history(m, true),
+                        Err(e) => self.push_history(format!("Save All Error: {}", e), false),
+                    },
+                    PaletteAction::CopyTerm => {
+                        let text = self.command_history.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join("\n");
+                        self.copy_to_clipboard(text, "Copied full terminal history to clipboard.");
+                    }
+                    PaletteAction::CopyLsp => {
+                        let text = self.current_diagnostics.iter().flat_map(|(uri, diags)| {
+                            let name = uri.rsplit('/').next().unwrap_or(uri);
+                            diags.iter().map(move |d| format!("{}:L{}: {}", name, d.line, d.message))
+                        }).collect::<Vec<_>>().join("\n");
+                        self.copy_to_clipboard(text, "Copied active LSP diagnostics to clipboard.");
+                    }
+                    PaletteAction::New(ref f) if !f.is_empty() => match self.new_buffered_file(f) {
+                        Ok(_) => self.push_history(format!("Created/Opened file: {}", f), true),
+                        Err(e) => self.push_history(format!("Error creating file: {}", e), false),
+                    },
+                    PaletteAction::Code(ref f) | PaletteAction::Switch(ref f) if !f.is_empty() => {
+                        match self.open_buffered_file(f) {
+                            Ok(_) => self.push_history(format!("Opened file: {}", f), true),
+                            Err(e) => self.push_history(format!("Error opening file: {}", e), false),
+                        }
+                    }
+                    _ => {
+                        let lsp_cmd = match &action {
+                            PaletteAction::SetLsp(cmd) if !cmd.is_empty() => Some(cmd.clone()),
+                            _ => None,
+                        };
+                        let mutates = matches!(&action, PaletteAction::Paste | PaletteAction::PasteReplace { .. });
+                        let (msg, ok) = self.palette.execute_action(action, &mut self.editor, &mut self.clipboard).await;
+                        if mutates && ok {
+                            self.sync_buffer_to_lsp();
+                        }
+                        if let Some(cmd) = lsp_cmd {
+                            let dir = std::env::current_dir().unwrap_or_default().to_string_lossy().to_string();
+                            let lang = self.editor.filename.as_deref().map(lsp::get_language_id)
+                                .unwrap_or_else(|| lsp::detect_workspace_language(&dir).unwrap_or("plaintext"));
+                            match self.lsp_client.init_workspace(&cmd, lang, &dir, diag_tx.clone()).await {
+                                Ok(_) => {
+                                    self.show_lsp_pane = true;
+                                    self.push_history(format!("LSP server '{}' initialized.", cmd), true);
+                                }
+                                Err(e) => self.push_history(format!("Failed to start LSP server '{}': {}", cmd, e), false),
+                            }
+                        }
+                        self.push_history(msg, ok);
+                    }
+                }
+                self.palette.input_buffer.clear();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT) => {
+                self.palette.input_buffer.push(c);
+            }
+            KeyCode::Backspace => {
+                self.palette.input_buffer.pop();
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_editor_input(&mut self, key: crossterm::event::KeyEvent) {
+        let step = self.last_editor_height.max(1) as isize;
+        let has_file = self.editor.filename.is_some();
+        let plain_key = !key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+        let mut changed = false;
+
+        match key.code {
+            KeyCode::Char(c) if has_file && plain_key => { self.editor.insert_char(c); changed = true; }
+            KeyCode::Tab if has_file => { self.editor.insert_tab(); changed = true; }
+            KeyCode::Enter if has_file => { self.editor.insert_newline(); changed = true; }
+            KeyCode::Backspace if has_file => { self.editor.backspace(); changed = true; }
+            KeyCode::Delete if has_file => { self.editor.delete_char(); changed = true; }
+            KeyCode::PageUp => self.editor.move_cursor(-step, 0),
+            KeyCode::PageDown => self.editor.move_cursor(step, 0),
+            KeyCode::Left => self.editor.move_cursor(0, -1),
+            KeyCode::Right => self.editor.move_cursor(0, 1),
+            KeyCode::Up => self.editor.move_cursor(-1, 0),
+            KeyCode::Down => self.editor.move_cursor(1, 0),
+            _ => {}
+        }
+        if changed {
+            self.sync_buffer_to_lsp();
+        }
+    }
+}
+
+fn clip(s: &str, w: usize) -> String {
+    s.chars().take(w).collect()
+}
+
+fn draw_frame(out: &mut std::io::Stdout, state: &mut AppState) -> Result<()> {
+    let (cols, rows) = term_size()?;
+    let (cols, rows) = (cols as usize, rows as usize);
+    let p = palette_for(state.editor.current_theme);
+
+    let term_h = if state.palette.is_active {
+        rows.saturating_sub(3).clamp(1, 12)
+    } else {
+        1
+    };
+    let body_top = 1usize;
+    let body_h = rows.saturating_sub(2 + term_h).max(1);
+    let pane_top = body_top + body_h;
+    let cmd_row = rows.saturating_sub(1);
+
+    queue!(out, Hide, SetBackgroundColor(NIGHT_GARDEN), Clear(ClearType::All))?;
+
+    // Top banner: Ghost Lavender title on Phantom Shadow bar
+    let banner = format!(" ELIDE — Theme: {:?}", state.editor.current_theme);
+    queue!(
+        out,
+        MoveTo(0, 0),
+        SetBackgroundColor(PHANTOM_SHADOW),
+        Print(" ".repeat(cols)),
+        MoveTo(0, 0),
+        SetForegroundColor(GHOST_LAVENDER),
+        Print(clip(&banner, cols)),
+        ResetColor
+    )?;
+
+    let lsp_w = if state.show_lsp_pane && cols >= 20 {
+        cols / 4
+    } else {
+        0
+    };
+    let ed_w = cols.saturating_sub(lsp_w);
+    let inner_ed_h = body_h.saturating_sub(2).max(1);
+    let inner_ed_w = ed_w.saturating_sub(10).max(1);
+    state.last_editor_height = inner_ed_h;
+
+    let visible_lines = state.editor.render_visible_lines(inner_ed_w, inner_ed_h);
+    let ed_border = if !state.palette.is_active {
+        p.focus_border
+    } else {
+        p.border
+    };
+
+    for r in 0..body_h {
+        let y = (body_top + r) as u16;
+        queue!(
+            out,
+            MoveTo(0, y),
+            SetBackgroundColor(p.bg_panel),
+            Print(" ".repeat(ed_w))
+        )?;
+        if r == 0 {
+            queue!(
+                out,
+                MoveTo(0, y),
+                SetForegroundColor(ed_border),
+                Print(clip("┌─ Editor ", ed_w))
+            )?;
+        } else if r + 1 == body_h {
+            queue!(
+                out,
+                MoveTo(0, y),
+                SetForegroundColor(ed_border),
+                Print(clip(&"─".repeat(ed_w), ed_w))
+            )?;
+        } else if let Some((lno, txt)) = visible_lines.get(r - 1) {
+            let avail = ed_w.saturating_sub(2);
+            queue!(
+                out,
+                MoveTo(1, y),
+                SetForegroundColor(ANTIQUE_GOLD),
+                Print(clip(lno, avail)),
+                SetForegroundColor(PHANTOM_SILVER),
+                Print(clip(txt, avail.saturating_sub(lno.chars().count())))
+            )?;
+        }
+    }
+
+    if state.show_lsp_pane && lsp_w > 2 {
+        let lsp_x = ed_w as u16;
+        let mut entries: Vec<(String, crossterm::style::Color)> = Vec::new();
+        if state.current_diagnostics.is_empty() {
+            entries.push(("Nominal (No Diags)".to_string(), PALE_JADE));
+        } else {
+            for (uri, diags) in &state.current_diagnostics {
+                let name = uri.rsplit('/').next().unwrap_or(uri);
+                for d in diags {
+                    let col = match d.severity {
+                        Some(1) => p.error,
+                        Some(2) => p.warning,
+                        _ => p.hint,
+                    };
+                    entries.push((format!("{}:L{}: {}", name, d.line, d.message), col));
+                }
+            }
+        }
+        let inner_lsp_w = lsp_w.saturating_sub(2);
+        for r in 0..body_h {
+            let y = (body_top + r) as u16;
+            queue!(
+                out,
+                MoveTo(lsp_x, y),
+                SetBackgroundColor(p.surface_elevated),
+                Print(" ".repeat(lsp_w))
+            )?;
+            if r == 0 {
+                queue!(
+                    out,
+                    MoveTo(lsp_x, y),
+                    SetForegroundColor(MOONLIT_BLUE),
+                    Print(clip("│ LSP ", lsp_w))
+                )?;
+            } else if r + 1 == body_h {
+                queue!(
+                    out,
+                    MoveTo(lsp_x, y),
+                    SetForegroundColor(p.border),
+                    Print(clip(&"─".repeat(lsp_w), lsp_w))
+                )?;
+            } else if let Some((msg, col)) = entries.get(r - 1) {
+                queue!(
+                    out,
+                    MoveTo(lsp_x + 1, y),
+                    SetForegroundColor(*col),
+                    Print(clip(msg, inner_lsp_w))
+                )?;
+            }
+        }
+    }
+
+    if state.palette.is_active {
+        let inner_h = term_h.saturating_sub(2).max(1);
+        let all: Vec<String> = state
+            .command_history
+            .iter()
+            .flat_map(|(m, _)| m.lines().map(str::to_string))
+            .collect();
+        let max_scroll = all.len().saturating_sub(inner_h);
+        state.term_scroll = state.term_scroll.min(max_scroll);
+        let start = max_scroll.saturating_sub(state.term_scroll);
+        let shown: Vec<&String> = all.iter().skip(start).take(inner_h).collect();
+
+        for r in 0..term_h {
+            let y = (pane_top + r) as u16;
+            queue!(
+                out,
+                MoveTo(0, y),
+                SetBackgroundColor(p.term_bg),
+                Print(" ".repeat(cols))
+            )?;
+            if r == 0 {
+                let title = if state.term_scroll > 0 {
+                    format!("┌─ Terminal Output (+{} up) ", state.term_scroll)
+                } else {
+                    "┌─ Terminal Output ".to_string()
+                };
+                queue!(
+                    out,
+                    MoveTo(0, y),
+                    SetForegroundColor(CHERRY_BLOSSOM),
+                    Print(clip(&title, cols))
+                )?;
+            } else if r + 1 == term_h {
+                queue!(
+                    out,
+                    MoveTo(0, y),
+                    SetForegroundColor(p.focus_border),
+                    Print(clip(&"─".repeat(cols), cols))
+                )?;
+            } else if let Some(line) = shown.get(r - 1) {
+                queue!(
+                    out,
+                    MoveTo(1, y),
+                    SetForegroundColor(p.term_text),
+                    Print(clip(line, cols.saturating_sub(2)))
+                )?;
+            }
+        }
+    } else {
+        let status = match state.command_history.last() {
+            Some((_, false)) => colors::Status::Error,
+            _ if state.editor.is_dirty => colors::Status::Modified,
+            _ => colors::Status::Saved,
+        };
+        let line = format!(
+            " File: {} [{:?}] | R:{} C:{}",
+            state.editor.filename.as_deref().unwrap_or("[No File]"),
+            status,
+            state.editor.cursor.row + 1,
+            state.editor.cursor.col + 1
+        );
+        queue!(
+            out,
+            MoveTo(0, pane_top as u16),
+            SetBackgroundColor(NIGHT_GARDEN),
+            SetForegroundColor(colors::color_for_status_in(state.editor.current_theme, status)),
+            SetAttribute(colors::attribute_for_status(status)),
+            Print(clip(&line, cols)),
+            SetAttribute(Attribute::Reset)
+        )?;
+    }
+
+    let (prompt, p_bg, p_fg) = if state.palette.is_active {
+        (
+            format!(" : {}", state.palette.input_buffer),
+            p.input_bg,
+            CHERRY_BLOSSOM,
+        )
+    } else {
+        (
+            format!(
+                " : (Alt+T Term, Alt+L LSP) [{:?}]",
+                state.editor.current_theme
+            ),
+            NIGHT_GARDEN,
+            p.text_secondary,
+        )
+    };
+    queue!(
+        out,
+        MoveTo(0, cmd_row as u16),
+        SetBackgroundColor(p_bg),
+        Print(" ".repeat(cols)),
+        MoveTo(0, cmd_row as u16),
+        SetForegroundColor(p_fg),
+        Print(clip(&prompt, cols)),
+        ResetColor
+    )?;
+
+    if !state.palette.is_active {
+        let cur_r = (body_top
+            + 1
+            + state
+                .editor
+                .cursor
+                .row
+                .saturating_sub(state.editor.row_offset))
+        .min(body_top + body_h.saturating_sub(2)) as u16;
+        let cur_c = (7 + state
+            .editor
+            .visual_cursor_col()
+            .saturating_sub(state.editor.col_offset))
+        .min(ed_w.saturating_sub(2)) as u16;
+        queue!(out, MoveTo(cur_c, cur_r), SetForegroundColor(p.cursor), Show)?;
+    }
+
+    out.flush()?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let _terminal_guard = TerminalGuard::init()?;
+    let tracer = KernelTracer::init();
+    tracer.log_event("ELIDE session started without ratatui.");
+
+    let mut out = stdout();
+    let mut state = AppState::new();
+    let (diag_tx, mut diag_rx) = mpsc::unbounded_channel::<(String, Vec<Diagnostic>)>();
+
+    loop {
+        draw_frame(&mut out, &mut state)?;
+        while let Ok((uri, diags)) = diag_rx.try_recv() {
+            if diags.is_empty() {
+                state.current_diagnostics.remove(&uri);
+            } else {
+                state.current_diagnostics.insert(uri, diags);
+            }
+        }
+        match poll_event(Duration::from_millis(16))? {
+            InputEvent::Key(key) => {
+                if !state.handle_key_input(key, &diag_tx).await {
+                    tracer.log_event("Exit requested via key handler.");
+                    break;
+                }
+            }
+            InputEvent::Paste(text) => state.handle_paste_input(&text),
+            InputEvent::ScrollUp => state.scroll(-3),
+            InputEvent::ScrollDown => state.scroll(3),
+            InputEvent::Resize | InputEvent::Tick => {}
+        }
+        if state.should_exit {
+            tracer.log_event("Exit requested via state flag.");
+            break;
+        }
+    }
+
+    let _ = queue!(out, Show, ResetColor);
+    let _ = out.flush();
+    Ok(())
+}// src/palette.rs
+use crate::colors::Theme;
+use crate::editor::{Editor, SystemClipboard};
+use crate::process;
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub enum PaletteAction {
+    Save(Option<String>),
+    SaveAll,
+    Quit,
+    SaveAndQuit,
+    Info,
+    Help,
+    Bro,
+    Funcs,
+    Joke(String),
+    RunBash(String),
+    UnknownCommand(String),
+    Empty,
+    New(String),
+    Code(String),
+    Switch(String),
+    SetLsp(String),
+    Acel(String),
+    Copy(Option<String>),
+    CopyTerm,
+    CopyLsp,
+    Paste,
+    PasteReplace {
+        start_line: usize,
+        end_line: usize,
+        replacement: String,
+    },
+    Search(String),
+    Theme(String),
+}
+
+pub struct Palette {
+    pub input_buffer: String,
+    pub is_active: bool,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Palette {
+    pub fn new() -> Self {
+        Self {
+            input_buffer: String::new(),
+            is_active: false,
+        }
+    }
+
+    fn extract_arg(cmd: &str, prefix: &str) -> String {
+        cmd[prefix.len()..]
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .to_string()
+    }
+
+    pub fn parse_command(&self, _current_file: Option<&str>) -> PaletteAction {
+        let trimmed = self.input_buffer.trim();
+        if trimmed.is_empty() {
+            return PaletteAction::Empty;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("paste ") {
+            if let Some((range_part, code_part)) = rest.split_once(" to ") {
+                let parts: Vec<&str> = range_part.trim().split('-').map(str::trim).collect();
+                if parts.len() == 2 {
+                    if let (Ok(s), Ok(e)) = (parts[0].parse::<usize>(), parts[1].parse::<usize>()) {
+                        return PaletteAction::PasteReplace {
+                            start_line: s,
+                            end_line: e,
+                            replacement: code_part.to_string(),
+                        };
+                    }
+                }
+                return PaletteAction::UnknownCommand(trimmed.to_string());
+            }
+        }
+
+        match trimmed {
+            "-s" | "--save" | "save" | ":w" => return PaletteAction::Save(None),
+            "-sa" | "--save-all" | "wa" | ":wa" => return PaletteAction::SaveAll,
+            "-l" | ":q!" | "q!" | "quit!" => return PaletteAction::Quit,
+            "-sl" | ":wq" | "wq" => return PaletteAction::SaveAndQuit,
+            "-i" | "--info" | "info" => return PaletteAction::Info,
+            "-h" | "-?" | "--help" | "help" | "?" => return PaletteAction::Help,
+            "-bro!" | "bro" | "-bro" => return PaletteAction::Bro,
+            ":funcs" => return PaletteAction::Funcs,
+            "copy" | "\"+y" => return PaletteAction::Copy(None),
+            "copy term" | "copy log" => return PaletteAction::CopyTerm,
+            "copy lsp" => return PaletteAction::CopyLsp,
+            "paste" | "\"+p" => return PaletteAction::Paste,
+            _ => {}
+        }
+
+        if let Some(arg) = trimmed
+            .strip_prefix(":w ")
+            .or_else(|| trimmed.strip_prefix("-s "))
+            .or_else(|| trimmed.strip_prefix("save "))
+        {
+            PaletteAction::Save(Some(arg.trim().trim_matches('"').trim_matches('\'').to_string()))
+        } else if let Some(arg) = trimmed
+            .strip_prefix("search ")
+            .or_else(|| trimmed.strip_prefix("/ "))
+        {
+            PaletteAction::Search(arg.trim().trim_matches('"').trim_matches('\'').to_string())
+        } else if let Some(arg) = trimmed
+            .strip_prefix("theme:")
+            .or_else(|| trimmed.strip_prefix("colorscheme:"))
+            .or_else(|| trimmed.strip_prefix("theme "))
+            .or_else(|| trimmed.strip_prefix("colorscheme "))
+        {
+            PaletteAction::Theme(arg.trim().trim_matches('"').trim_matches('\'').to_string())
+        } else if let Some(stripped) = trimmed
+            .strip_prefix("sh ")
+            .or_else(|| trimmed.strip_prefix("!# "))
+        {
+            PaletteAction::RunBash(stripped.trim().to_string())
+        } else if let Some(stripped) = trimmed
+            .strip_prefix("acel ")
+            .or_else(|| trimmed.strip_prefix("/! "))
+        {
+            PaletteAction::Acel(stripped.trim().trim_matches('"').trim_matches('\'').to_string())
+        } else if trimmed.starts_with("copy ") {
+            PaletteAction::Copy(Some(Self::extract_arg(trimmed, "copy ")))
+        } else if trimmed.starts_with("\"+y ") {
+            PaletteAction::Copy(Some(Self::extract_arg(trimmed, "\"+y ")))
+        } else if trimmed.starts_with("--im-") {
+            PaletteAction::Joke(trimmed.to_string())
+        } else if trimmed.starts_with("new ") {
+            PaletteAction::New(Self::extract_arg(trimmed, "new "))
+        } else if trimmed.starts_with("code ") {
+            PaletteAction::Code(Self::extract_arg(trimmed, "code "))
+        } else if trimmed.starts_with("switch ") {
+            PaletteAction::Switch(Self::extract_arg(trimmed, "switch "))
+        } else if trimmed.starts_with("lsp ") {
+            PaletteAction::SetLsp(Self::extract_arg(trimmed, "lsp "))
+        } else {
+            PaletteAction::UnknownCommand(trimmed.to_string())
+        }
+    }
+
+    fn parse_line_range(range_str: &str, max_lines: usize) -> Result<(usize, usize), String> {
+        let range_str = range_str.trim();
+        if range_str.is_empty() || max_lines == 0 {
+            return Err("Editor buffer is empty.".to_string());
+        }
+
+        let parts: Vec<&str> = range_str.split('-').map(|s| s.trim()).collect();
+        let (start, end) = match parts.len() {
+            1 => {
+                let n = parts[0]
+                    .parse::<usize>()
+                    .map_err(|_| "Error: Invalid line number.")?;
+                (n, n)
+            }
+            2 => {
+                let s = parts[0]
+                    .parse::<usize>()
+                    .map_err(|_| "Error: Invalid line numbers.")?;
+                let e = parts[1]
+                    .parse::<usize>()
+                    .map_err(|_| "Error: Invalid line numbers.")?;
+                (s, e)
+            }
+            _ => {
+                return Err(
+                    "Error: Invalid range format. Use format a-b or single line (e.g. copy 5)"
+                        .to_string(),
+                )
+            }
+        };
+
+        if start == 0 || end == 0 {
+            return Err("Error: Line numbers start at 1 (no line 0).".to_string());
+        }
+        if start > max_lines || end > max_lines {
+            return Err(format!(
+                "Error: Line range out of bounds (file has only {} lines).",
+                max_lines
+            ));
+        }
+        if start > end {
+            return Err("Error: Start line cannot be greater than end line.".to_string());
+        }
+
+        Ok((start - 1, end - 1))
+    }
+
+    pub async fn execute_action(
+        &mut self,
+        action: PaletteAction,
+        editor: &mut Editor,
+        clipboard: &mut String,
+    ) -> (String, bool) {
+        self.input_buffer.clear();
+
+        match action {
+            PaletteAction::Save(path_opt) => {
+                if let Some(path) = path_opt {
+                    if !path.is_empty() {
+                        editor.filename = Some(path);
+                    }
+                }
+                match editor.save() {
+                    Ok(msg) => (msg, true),
+                    Err(e) => (format!("Save Error: {}", e), false),
+                }
+            }
+            PaletteAction::Search(query) => {
+                if query.is_empty() {
+                    (
+                        "Error: Specify a search term (e.g. search keyword or / keyword)."
+                            .to_string(),
+                        false,
+                    )
+                } else {
+                    let mut found_row = None;
+                    let start_row = editor.cursor.row;
+                    let total_lines = editor.lines.len();
+
+                    for i in 0..total_lines {
+                        let check_row = (start_row + i) % total_lines;
+                        if editor.lines[check_row].contains(&query) {
+                            found_row = Some(check_row);
+                            break;
+                        }
+                    }
+
+                    match found_row {
+                        Some(row) => {
+                            editor.cursor.row = row;
+                            editor.cursor.col = 0;
+                            (format!("Found '{}' at line {}", query, row + 1), true)
+                        }
+                        None => (format!("String '{}' not found in buffer.", query), false),
+                    }
+                }
+            }
+            PaletteAction::Theme(theme_name) => {
+                if theme_name.is_empty() {
+                    (
+                        "Error: Specify a theme name (e.g. theme catppuccin or theme nord)."
+                            .to_string(),
+                        false,
+                    )
+                } else {
+                    let new_theme = Theme::from_input(&theme_name);
+                    editor.current_theme = new_theme;
+                    (format!("Theme updated to '{:?}'!", new_theme), true)
+                }
+            }
+            PaletteAction::Copy(range_opt) => {
+                let text_to_copy = match range_opt {
+                    None => editor.lines.join("\n"),
+                    Some(range_str) => match Self::parse_line_range(&range_str, editor.lines.len())
+                    {
+                        Ok((start_idx, end_idx)) => editor.lines[start_idx..=end_idx].join("\n"),
+                        Err(err_msg) => return (err_msg, false),
+                    },
+                };
+
+                *clipboard = text_to_copy.clone();
+
+                let mut clip_mgr = SystemClipboard::new();
+                match clip_mgr.set_text(&text_to_copy) {
+                    Ok(_) => ("Copied to clipboard & internal buffer.".to_string(), true),
+                    Err(e) => (
+                        format!("Copied internally (clipboard warning: {})", e),
+                        false,
+                    ),
+                }
+            }
+            PaletteAction::Paste => {
+                let mut clip_mgr = SystemClipboard::new();
+                let clip_text = match clip_mgr.get_text() {
+                    text if !text.is_empty() => text,
+                    _ => clipboard.clone(),
+                };
+
+                if clip_text.is_empty() {
+                    return ("Clipboard is empty.".to_string(), false);
+                }
+
+                let clip_lines: Vec<String> = clip_text.split('\n').map(|s| s.to_string()).collect();
+                let row = editor.cursor.row.min(editor.lines.len());
+                if row < editor.lines.len() {
+                    let current_line = &mut editor.lines[row];
+                    let byte_idx = Editor::char_to_byte_idx(current_line, editor.cursor.col);
+                    let remainder = current_line.split_off(byte_idx);
+
+                    if clip_lines.len() == 1 {
+                        current_line.push_str(&clip_lines[0]);
+                        current_line.push_str(&remainder);
+                        editor.cursor.col += clip_lines[0].chars().count();
+                    } else {
+                        let first_pasted = clip_lines[0].clone();
+                        let last_pasted = clip_lines.last().unwrap().clone();
+
+                        current_line.push_str(&first_pasted);
+
+                        let mut new_lines = vec![current_line.clone()];
+                        for middle_line in &clip_lines[1..clip_lines.len() - 1] {
+                            new_lines.push(middle_line.clone());
+                        }
+
+                        let mut final_line = last_pasted.clone();
+                        let last_pasted_len = last_pasted.chars().count();
+                        final_line.push_str(&remainder);
+                        new_lines.push(final_line);
+
+                        editor.lines.splice(row..=row, new_lines);
+                        editor.cursor.row += clip_lines.len() - 1;
+                        editor.cursor.col = last_pasted_len;
+                    }
+                } else {
+                    editor.lines.extend(clip_lines);
+                }
+                editor.is_dirty = true;
+                ("Pasted at cursor position.".to_string(), true)
+            }
+            PaletteAction::PasteReplace {
+                start_line,
+                end_line,
+                replacement,
+            } => {
+                if editor.lines.is_empty() {
+                    return ("Editor buffer is empty.".to_string(), false);
+                }
+                let max_lines = editor.lines.len();
+                if start_line == 0
+                    || end_line == 0
+                    || start_line > max_lines
+                    || end_line > max_lines
+                    || start_line > end_line
+                {
+                    return (
+                        format!(
+                            "Error: Invalid line range {}-{} for {}-line buffer.",
+                            start_line, end_line, max_lines
+                        ),
+                        false,
+                    );
+                }
+
+                let grabbed = editor.lines[(start_line - 1)..=(end_line - 1)].join("\n");
+                *clipboard = grabbed.clone();
+                let mut clip_mgr = SystemClipboard::new();
+                let _ = clip_mgr.set_text(&grabbed);
+
+                let target_row = editor.cursor.row.min(max_lines - 1);
+                let new_lines: Vec<String> = replacement.split('\n').map(str::to_string).collect();
+                let added_len = new_lines.len();
+                editor.lines.splice(target_row..=target_row, new_lines);
+                editor.cursor.row = target_row + added_len.saturating_sub(1);
+                editor.cursor.col = 0;
+                editor.is_dirty = true;
+
+                (
+                    format!(
+                        "Replaced line {} with new code (copied lines {}-{}).",
+                        target_row + 1,
+                        start_line,
+                        end_line
+                    ),
+                    true,
+                )
+            }
+            PaletteAction::Info => {
+                let info = format!(
+                    "ELIDE Minimal Core\n\
+                     Target File   : {}\n\
+                     Total Lines   : {}\n\
+                     Cursor Pos    : Row {}, Col {}\n\
+                     Target OS/Arch: {} / {}",
+                    editor.filename.as_deref().unwrap_or("[Untitled]"),
+                    editor.lines.len(),
+                    editor.cursor.row + 1,
+                    editor.cursor.col + 1,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
+                (info, true)
+            }
+            PaletteAction::Help => (
+                "ELIDE COMMANDS:\n\
+                 - Alt+T                        : Toggle command/terminal palette\n\
+                 - Alt+L                        : Toggle LSP diagnostics pane\n\
+                 - new <file> / code <file>     : Create or open a file\n\
+                 - :w / save / -s [file]        : Save current buffer\n\
+                 - wa / :wa / -sa               : Save all cached buffers\n\
+                 - :wq / wq / -sl               : Save all and quit\n\
+                 - :q! / q! / -l                : Quit without saving\n\
+                 - theme <name>                 : Switch theme\n\
+                 - search <term> / / <term>     : Search in buffer\n\
+                 - :funcs                       : List functions in buffer\n\
+                 - copy [a-b] / paste           : Copy buffer or range / paste\n\
+                 - paste a-b to <code>          : Copy lines a-b & replace current line\n\
+                 - copy term / copy lsp         : Copy terminal history or LSP diagnostics\n\
+                 - lsp <cmd>                    : Start LSP server\n\
+                 - sh <cmd> / !# <cmd>          : Run shell command\n\
+                 - acel <cmd> / /! <cmd>        : Run interactive command\n\
+                 - -bro! / --im-*               : Recovery & easter egg commands"
+                    .to_string(),
+                true,
+            ),
+            PaletteAction::Funcs => {
+                let funcs: Vec<String> = editor
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| {
+                        let t = l.trim();
+                        t.starts_with("fn ")
+                            || t.starts_with("pub fn ")
+                            || t.starts_with("async fn ")
+                    })
+                    .map(|(i, l)| {
+                        format!(
+                            "L{}: {}",
+                            i + 1,
+                            l.trim().trim_end_matches('{').trim()
+                        )
+                    })
+                    .collect();
+
+                if funcs.is_empty() {
+                    ("No functions found in current buffer.".to_string(), true)
+                } else {
+                    (format!("Functions:\n{}", funcs.join("\n")), true)
+                }
+            }
+            PaletteAction::Joke(joke) => {
+                let responses = match joke.as_str() {
+                    "--im-stuck" => vec![
+                        "Explain the problem to a rubber duck. It might actually work!",
+                        "Start with the error message. The compiler is trying to tell you something!",
+                        "Reduce the problem to a minimal reproducible example. Less code, fewer mysteries.",
+                        "Check your assumptions, inspect the logs, and trace the data flow.",
+                        "Try taking a short break. Your brain might find the answer after a restart.",
+                        "Don't rewrite the entire project just because one function misbehaves!",
+                    ],
+                    "--im-bored" => vec![
+                        "Bored? Build something ridiculous. A calculator for ducks, perhaps?",
+                        "Try a programming language you've never used. Ada? Rust? Something unusual?",
+                        "Find that messy file you've been avoiding. I know you know which one.",
+                        "Type -bro! for a game recommendation.",
+                        "Challenge yourself to implement a small utility without external dependencies.",
+                    ],
+                    "--im-hungry" => vec![
+                        "FF Soup (4 servings): Broth from rotisserie chicken bones, leftover chicken, 1/3 can Spam, dried veggies, seasonings, and 4 beaten eggs stirred into ribbons.",
+                        "La Económica: Ketchup on tortillas, 2/3 can Spam, and cheese, crisped up in a pan with a little margarine.",
+                        "Use 1/3 can Spam for FF Soup and 2/3 can for La Económica. One can, two meals.",
+                    ],
+                    "--im-tired" => vec![
+                        "Save your work, commit your changes, and call it a day.",
+                        "Your brain isn't a server with infinite uptime. Schedule some maintenance.",
+                        "The bug will still be there tomorrow. Unfortunately.",
+                        "Close the editor when you need to. Your project isn't going anywhere.",
+                    ],
+                    "--im-stressed" => vec![
+                        "Pause for a moment. Take a few slow breaths.",
+                        "One problem at a time. You don't have to defeat the entire codebase today.",
+                        "Save your progress and step away from the screen for a little while.",
+                        "You are allowed to take a break.",
+                    ],
+                    "--im-burntout" => vec![
+                        "You've been working hard. Give yourself permission to stop for today.",
+                        "No commits, no deadlines, no optimization. Just take a proper break.",
+                        "Step away from the project and do something you enjoy.",
+                    ],
+                    "--im-confused" => vec![
+                        "Identify the inputs, follow the data, and inspect the outputs.",
+                        "Draw the logic on paper. A diagram can save hours of guessing.",
+                        "Break the problem into smaller pieces. You don't need to understand everything at once.",
+                        "Confusion is not failure. It's a sign there's something new to understand.",
+                    ],
+                    "--im-angry" => vec![
+                        "Keyboard down. Take a breath. We're debugging software, not fighting a final boss.",
+                        "Save your work before doing anything else.",
+                        "Step away for a moment. Debugging while frustrated rarely helps.",
+                    ],
+                    "--im-lonely" => vec![
+                        "Message a friend or talk to someone you trust.",
+                        "Take a break from coding and spend some time with people you enjoy being around.",
+                        "Share something you've built with someone.",
+                    ],
+                    _ => vec![
+                        "Every developer has rough days. Keep going at your own pace!",
+                        "Save your work. Drink some water. And please stop fighting the compiler.",
+                        "Remember to take care of yourself alongside your projects.",
+                    ],
+                };
+
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as usize;
+
+                (responses[now % responses.len()].to_string(), true)
+            }
+            PaletteAction::Bro => {
+                let recommendations = [
+                    "Game Rec: Minecraft (Sandbox / Build & Relax)",
+                    "Game Rec: Touhou Project (Bullet Hell / STG)",
+                    "Game Rec: Terraria (Sandbox / Adventure / Exploration)",
+                    "Game Rec: Stardew Valley (Farming / Relaxation)",
+                    "Game Rec: Celeste (Platformer / Precision)",
+                    "Game Rec: Portal 2 (Puzzle / Problem Solving)",
+                    "Game Rec: Slay the Spire (Deckbuilding / Strategy)",
+                    "Game Rec: Chess (Strategy / Mind Workout)",
+                    "Mind Rec: Solve a small puzzle or riddle.",
+                    "Creative Rec: Draw something without worrying about perfection.",
+                    "Sleep (The Ultimate Recovery Meta)",
+                ];
+
+                let quests = [
+                    "Side Quest: Drink a glass of water.",
+                    "Side Quest: Stretch your back, neck, and wrists gently.",
+                    "Side Quest: Rest your eyes by looking away from the screen.",
+                    "Side Quest: Look at the sky for at least 3 minutes.",
+                    "Side Quest: Clear some space on your desk.",
+                    "Side Quest: Close unnecessary browser tabs.",
+                    "Side Quest: Write one TODO for your next coding session.",
+                ];
+
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as usize;
+
+                let chosen_game = recommendations[now % recommendations.len()];
+                let chosen_quest = quests[(now / 7) % quests.len()];
+
+                (
+                    format!(
+                        "[ELIDE BRO! RECOVERY STATION]\n\n- {}\n- {}\n\nPick something fun and take a breather.",
+                        chosen_game, chosen_quest
+                    ),
+                    true,
+                )
+            }
+            PaletteAction::RunBash(cmd) => match process::run_bash_cmd(&cmd).await {
+                Ok(res) => (res.output, res.success),
+                Err(e) => (format!("Bash Error: {}", e), false),
+            },
+            PaletteAction::SaveAll
+            | PaletteAction::Quit
+            | PaletteAction::SaveAndQuit
+            | PaletteAction::CopyTerm
+            | PaletteAction::CopyLsp
+            | PaletteAction::New(_)
+            | PaletteAction::Code(_)
+            | PaletteAction::Switch(_) => ("Handled".to_string(), true),
+            PaletteAction::SetLsp(cmd) => {
+                if cmd.is_empty() {
+                    ("Specify an LSP command (e.g. lsp rust-analyzer).".to_string(), false)
+                } else {
+                    (format!("Starting LSP: {}", cmd), true)
+                }
+            }
+            PaletteAction::Acel(cmd) => {
+                if cmd.is_empty() {
+                    (
+                        "Error: Specify a command to run (e.g. acel cargo check or /! cargo check)."
+                            .to_string(),
+                        false,
+                    )
+                } else {
+                    match process::run_interactive_cmd(&cmd).await {
+                        Ok(_) => (format!("Returned from acel: {}", cmd), true),
+                        Err(e) => (format!("Failed to launch acel app: {}", e), false),
+                    }
+                }
+            }
+            PaletteAction::UnknownCommand(cmd) => (format!("Unknown command: {}", cmd), false),
+            PaletteAction::Empty => ("Empty command.".to_string(), true),
+        }
+    }
+}// src/process.rs
+use anyhow::{anyhow, Result};
+use crossterm::{
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+        EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind,
+    },
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    ExecutableCommand,
+};
+use std::{
+    fs::{self, OpenOptions},
+    hash::{Hash, Hasher},
+    io::{stdout, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{io::AsyncBufReadExt, process::Command};
+
+#[cfg(unix)]
+use nix::sys::resource::{getrusage, UsageWho};
+
+// ==========================================
+// 1. PROCESS EXECUTION & RESOURCE TRACKING
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub struct ProcessResult {
+    pub success: bool,
+    pub output: String,
+}
+
+fn shell_invocation(cmd_str: &str) -> (String, [&str; 2]) {
+    if cfg!(target_os = "windows") {
+        ("cmd".to_string(), ["/C", cmd_str])
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+        (shell, ["-c", cmd_str])
+    }
+}
+
+pub async fn run_bash_cmd(cmd_str: &str) -> Result<ProcessResult> {
+    let (shell, args) = shell_invocation(cmd_str);
+
+    let output = Command::new(&shell)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?
+        .wait_with_output()
+        .await?;
+
+    let success = output.status.success();
+
+    #[cfg(unix)]
+    let max_rss_kb = getrusage(UsageWho::RUSAGE_CHILDREN)
+        .map(|u| u.max_rss())
+        .unwrap_or(0);
+    #[cfg(not(unix))]
+    let max_rss_kb: i64 = 0;
+
+    let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    let mut text = match (stdout_str.is_empty(), stderr_str.is_empty()) {
+        (false, false) => format!("{}\n{}", stdout_str, stderr_str),
+        (false, true) => stdout_str,
+        (true, false) => stderr_str,
+        (true, true) => String::new(),
+    };
+
+    if max_rss_kb > 0 {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("[Kernel Stats: Peak RAM {} KB]", max_rss_kb));
+    }
+
+    Ok(ProcessResult {
+        success,
+        output: text,
+    })
+}
+
+pub async fn run_interactive_cmd(cmd_str: &str) -> Result<()> {
+    let mut guard = TerminalGuard::init()?;
+    guard.suspend()?;
+
+    let (shell, args) = shell_invocation(cmd_str);
+
+    let wait_res = async {
+        let mut child = Command::new(&shell)
+            .args(args)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+
+        child.wait().await.map_err(anyhow::Error::from)
+    }
+    .await;
+
+    let status = match wait_res {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = guard.resume();
+            return Err(e);
+        }
+    };
+
+    println!("\n\x1b[32m[Process completed with exit status: {}]\x1b[0m", status);
+    println!("\x1b[33mPress ENTER to return to ELIDE...\x1b[0m");
+
+    let mut pause_buf = String::new();
+    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
+    let _ = stdin.read_line(&mut pause_buf).await;
+
+    guard.resume()?;
+
+    if !status.success() {
+        return Err(anyhow!(
+            "Interactive command failed with exit status: {}",
+            status
+        ));
+    }
+
+    Ok(())
+}
+
+// ==========================================
+// 2. TERMINAL MANAGEMENT & INPUT EVENTS
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub enum InputEvent {
+    Key(KeyEvent),
+    Paste(String),
+    Resize,
+    ScrollUp,
+    ScrollDown,
+    Tick,
+}
+
+pub struct TerminalGuard {
+    suspended: bool,
+}
+
+impl TerminalGuard {
+    pub fn init() -> Result<Self> {
+        let mut guard = Self { suspended: true };
+        guard.resume()?;
+        Ok(guard)
+    }
+
+    pub fn suspend(&mut self) -> Result<()> {
+        if self.suspended {
+            return Ok(());
+        }
+        stdout().execute(DisableBracketedPaste)?;
+        stdout().execute(DisableMouseCapture)?;
+        stdout().execute(LeaveAlternateScreen)?;
+        disable_raw_mode()?;
+        self.suspended = true;
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        if !self.suspended {
+            return Ok(());
+        }
+        enable_raw_mode()?;
+        if let Err(e) = stdout().execute(EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+        if let Err(e) = stdout().execute(EnableMouseCapture) {
+            let _ = stdout().execute(LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+        if let Err(e) = stdout().execute(EnableBracketedPaste) {
+            let _ = stdout().execute(DisableMouseCapture);
+            let _ = stdout().execute(LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+        self.suspended = false;
+        Ok(())
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = self.suspend();
+    }
+}
+
+pub fn poll_event(timeout: Duration) -> Result<InputEvent> {
+    if !event::poll(timeout)? {
+        return Ok(InputEvent::Tick);
+    }
+
+    match event::read()? {
+        Event::Key(key) => Ok(InputEvent::Key(key)),
+        Event::Paste(s) => Ok(InputEvent::Paste(s)),
+        Event::Resize(_, _) => Ok(InputEvent::Resize),
+        Event::Mouse(mouse) => match mouse.kind {
+            MouseEventKind::ScrollUp => Ok(InputEvent::ScrollUp),
+            MouseEventKind::ScrollDown => Ok(InputEvent::ScrollDown),
+            _ => Ok(InputEvent::Tick),
+        },
+        _ => Ok(InputEvent::Tick),
+    }
+}
+
+pub fn is_alt_t(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('t')
+}
+
+pub fn is_alt_l(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('l')
+}
+
+pub fn is_esc(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Esc
+}
+
+// ==========================================
+// 3. DISK RECOVERY CACHE
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub struct RecoveryCache {
+    pub cache_dir: PathBuf,
+}
+
+impl RecoveryCache {
+    pub fn new() -> Self {
+        let cache_dir = std::env::temp_dir().join("elide_recovery");
+        let _ = fs::create_dir_all(&cache_dir);
+        Self { cache_dir }
+    }
+
+    fn normalize_key(file_path: &str) -> String {
+        fs::canonicalize(file_path)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| file_path.to_string())
+    }
+
+    pub fn cache_path_for(&self, file_path: &str) -> PathBuf {
+        let key = Self::normalize_key(file_path);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        self.cache_dir.join(format!("elide_{:016x}.buf", hasher.finish()))
+    }
+
+    pub fn write_recovery_cache(&self, file_path: &str, lines: &[String]) -> Result<PathBuf> {
+        let _ = fs::create_dir_all(&self.cache_dir);
+        let target = self.cache_path_for(file_path);
+        let mut content = lines.join("\n");
+        content.push('\n');
+        fs::write(&target, content)?;
+        Ok(target)
+    }
+
+    pub fn load_recovery_cache(&self, file_path: &str) -> Option<Vec<String>> {
+        let target = self.cache_path_for(file_path);
+        if !Path::new(&target).exists() {
+            return None;
+        }
+        let raw = fs::read_to_string(&target).ok()?;
+        let normalized = raw.strip_suffix('\n').unwrap_or(&raw);
+        let lines: Vec<String> = if normalized.is_empty() {
+            vec![String::new()]
+        } else {
+            normalized.split('\n').map(|s| s.to_string()).collect()
+        };
+        Some(lines)
+    }
+
+    pub fn clear_recovery_cache(&self, file_path: &str) {
+        let target = self.cache_path_for(file_path);
+        let _ = fs::remove_file(target);
+    }
+}
+
+impl Default for RecoveryCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ==========================================
+// 4. SESSION LOGGING
+// ==========================================
+
+#[derive(Debug, Clone)]
+pub struct KernelTracer {
+    pub active: bool,
+}
+
+impl KernelTracer {
+    pub fn init() -> Self {
+        let _ = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open("elide_debug.log");
+
+        let tracer = Self { active: true };
+        tracer.log_event("ELIDE session log initialized.");
+        tracer
+    }
+
+    pub fn log_event(&self, event: &str) {
+        if self.active {
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("elide_debug.log")
+            {
+                let _ = writeln!(file, "[DEBUG] {}", event);
+            }
+        }
+    }
+}
+
+// ==========================================
+// UNIT TESTS
+// ==========================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_key_helpers() {
+        let alt_t_event = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT);
+        assert!(is_alt_t(&alt_t_event));
+        assert!(!is_alt_l(&alt_t_event));
+
+        let alt_l_event = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT);
+        assert!(is_alt_l(&alt_l_event));
+        assert!(!is_alt_t(&alt_l_event));
+
+        let esc_event = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(is_esc(&esc_event));
+    }
+
+    #[test]
+    fn test_recovery_cache_lifecycle() {
+        let mut cache = RecoveryCache::new();
+        let test_path = std::env::temp_dir()
+            .join("elide_test_target.rs")
+            .to_string_lossy()
+            .to_string();
+        cache.clear_recovery_cache(&test_path);
+
+        let lines = vec!["fn main() {".to_string(), "    println!(\"hi\");".to_string(), "}".to_string()];
+        cache.write_recovery_cache(&test_path, &lines).unwrap();
+
+        let loaded = cache.load_recovery_cache(&test_path).unwrap();
+        assert_eq!(loaded, lines);
+
+        cache.clear_recovery_cache(&test_path);
+        assert!(cache.load_recovery_cache(&test_path).is_none());
+    }
+
+    #[test]
+    fn test_kernel_tracer() {
+        let tracer = KernelTracer::init();
+        assert!(tracer.active);
+        tracer.log_event("Unit test log event");
+    }
 }

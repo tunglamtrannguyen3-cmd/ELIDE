@@ -1,34 +1,162 @@
 // src/main.rs
 #![warn(clippy::all, clippy::perf)]
 
-mod colors;
 mod editor;
-mod lsp;
 mod palette;
+mod lsp;
 mod process;
-use colors::{
-    palette_for, ANTIQUE_GOLD, CHERRY_BLOSSOM, GHOST_LAVENDER, MOONLIT_BLUE, NIGHT_GARDEN,
-    PALE_JADE, PHANTOM_SHADOW, PHANTOM_SILVER,
-};
+mod colors;
+mod filetree;
+mod screen;
+
 use anyhow::Result;
+use colors::{palette_for, Theme, ThemePalette};
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
     event::{KeyCode, KeyModifiers},
-    queue,
-    style::{Attribute, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
-    terminal::{size as term_size, Clear, ClearType},
+    style::Color,
+    terminal,
 };
-use editor::{Cursor, Editor, SystemClipboard};
+use editor::{Editor, SystemClipboard};
+use filetree::FileTree;
 use lsp::{Diagnostic, LspClient};
-use palette::{Palette, PaletteAction};
-use process::{poll_event, InputEvent, KernelTracer, RecoveryCache, TerminalGuard};
+use palette::Palette;
+use process::{InputEvent, KernelTracer, TerminalGuard};
 use std::{
     collections::HashMap,
     io::{stdout, Write},
-    path::Path,
     time::Duration,
 };
 use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthStr;
+
+// ==========================================
+// SYNTAX HIGHLIGHTING
+// ==========================================
+
+fn is_keyword(w: &str) -> bool {
+    matches!(w,
+        "fn" | "let" | "mut" | "pub" | "struct" | "enum" | "impl" | "trait" |
+        "use" | "mod" | "if" | "else" | "for" | "while" | "loop" | "match" |
+        "return" | "async" | "await" | "move" | "const" | "static" | "unsafe" |
+        "extern" | "crate" | "self" | "super" | "Self" | "where" | "as" | "in" |
+        "procedure" | "function" | "is" | "begin" | "end" | "then" | "elsif" |
+        "case" | "when" | "declare" | "package" | "with" | "type" |
+        "def" | "class" | "import" | "from" | "pass" | "elif" | "lambda" |
+        "func" | "var" | "go" | "defer" | "chan" | "select" | "range" |
+        "true" | "false" | "nil" | "null" | "None" | "Some" | "Ok" | "Err"
+    )
+}
+
+fn flush_word(buf: &mut String, spans: &mut Vec<(String, Color)>, p: &ThemePalette) {
+    let word = std::mem::take(buf);
+    if word.is_empty() {
+        return;
+    }
+    let color = if is_keyword(&word) {
+        p.keyword
+    } else if word.chars().all(|c| c.is_ascii_digit()) {
+        p.number
+    } else if word.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+        p.type_color
+    } else {
+        p.text
+    };
+    spans.push((word, color));
+}
+
+fn highlight_line(line: &str, p: &ThemePalette) -> Vec<(String, Color)> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return vec![(String::new(), p.text)];
+    }
+
+    if trimmed.starts_with("//")
+        || trimmed.starts_with("--")
+        || trimmed.starts_with("#")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+    {
+        return vec![(line.to_string(), p.comment)];
+    }
+
+    let indent_len = line.len() - trimmed.len();
+    let indent = &line[..indent_len];
+
+    let mut spans = Vec::new();
+    if !indent.is_empty() {
+        spans.push((indent.to_string(), p.text));
+    }
+
+    let mut buf = String::new();
+    let mut in_string: Option<char> = None;
+
+    for c in trimmed.chars() {
+        if let Some(q) = in_string {
+            buf.push(c);
+            if c == q {
+                spans.push((std::mem::take(&mut buf), p.string));
+                in_string = None;
+            }
+            continue;
+        }
+
+        match c {
+            '"' | '\'' => {
+                flush_word(&mut buf, &mut spans, p);
+                buf.push(c);
+                in_string = Some(c);
+            }
+            ' ' | '\t' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '<'
+            | '>' | '=' | '+' | '-' | '*' | '/' | '&' | '|' | '!' | '.' => {
+                flush_word(&mut buf, &mut spans, p);
+                spans.push((c.to_string(), p.punctuation));
+            }
+            _ => buf.push(c),
+        }
+    }
+    if !buf.is_empty() {
+        flush_word(&mut buf, &mut spans, p);
+    }
+
+    if spans.is_empty() {
+        spans.push((String::new(), p.text));
+    }
+    spans
+}
+
+fn file_icon_color(name: &str, is_dir: bool, p: &ThemePalette) -> Color {
+    if is_dir {
+        return p.folder_icon;
+    }
+    let lower = name.to_lowercase();
+    if lower.ends_with(".rs") {
+        p.rust_file
+    } else if lower.ends_with(".toml")
+        || lower.ends_with(".json")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".yml")
+        || lower.ends_with(".ini")
+        || lower.ends_with(".cfg")
+    {
+        p.config_file
+    } else if lower.ends_with(".sh") || lower.ends_with(".exe") {
+        p.executable
+    } else {
+        p.text
+    }
+}
+
+// ==========================================
+// STATE
+// ==========================================
+
+#[derive(Clone, Debug)]
+struct BufferState {
+    lines: Vec<String>,
+    dirty: bool,
+    line_ending: String,
+    trailing_newline: bool,
+}
 
 struct AppState {
     editor: Editor,
@@ -37,17 +165,19 @@ struct AppState {
     current_diagnostics: HashMap<String, Vec<Diagnostic>>,
     command_history: Vec<(String, bool)>,
     clipboard: String,
+    system_clipboard: SystemClipboard,
     doc_version: u32,
-    buffer_cache: HashMap<String, (Vec<String>, bool)>,
-    recovery_cache: RecoveryCache,
-    pub should_exit: bool,
-    pub show_lsp_pane: bool,
-    pub term_scroll: usize,
-    pub last_editor_height: usize,
+    buffer_cache: HashMap<String, BufferState>,
+    should_exit: bool,
+    show_lsp_pane: bool,
+    file_tree: FileTree,
+    current_theme: Theme,
+    recovery: process::RecoveryCache,
 }
 
 impl AppState {
     fn new() -> Self {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
         Self {
             editor: Editor::new(),
             palette: Palette::new(),
@@ -55,146 +185,277 @@ impl AppState {
             current_diagnostics: HashMap::new(),
             command_history: Vec::new(),
             clipboard: String::new(),
+            system_clipboard: SystemClipboard::new(),
             doc_version: 1,
             buffer_cache: HashMap::new(),
-            recovery_cache: RecoveryCache::new(),
             should_exit: false,
             show_lsp_pane: false,
-            term_scroll: 0,
-            last_editor_height: 20,
+            file_tree: FileTree::new(cwd),
+            current_theme: Theme::default(),
+            recovery: process::RecoveryCache::new(),
         }
     }
 
-    fn normalize_path(path_str: &str) -> String {
-        std::fs::canonicalize(path_str)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| path_str.to_string())
+    fn normalize_path(p: &str) -> String {
+        std::fs::canonicalize(p)
+            .map(|x| x.to_string_lossy().to_string())
+            .unwrap_or_else(|_| p.to_string())
     }
 
-    fn push_history(&mut self, msg: String, success: bool) {
-        self.command_history.push((msg, success));
-        self.term_scroll = 0;
-    }
-
-    fn scroll(&mut self, delta: isize) {
-        if self.palette.is_active {
-            self.term_scroll = if delta < 0 {
-                self.term_scroll.saturating_add(delta.unsigned_abs())
-            } else {
-                self.term_scroll.saturating_sub(delta as usize)
-            };
-        } else {
-            self.editor.move_cursor(delta, 0);
-        }
-    }
-
+    /// Push current editor state into memory cache (no disk write).
+    /// Used by save_all_buffers and Quit (discard path).
     fn cache_current_buffer(&mut self) {
-        if let Some(ref filename) = self.editor.filename {
-            let key = Self::normalize_path(filename);
-            self.buffer_cache
-                .insert(key, (self.editor.lines.clone(), self.editor.is_dirty));
+        if let Some(ref f) = self.editor.filename {
+            let key = Self::normalize_path(f);
+            self.buffer_cache.insert(
+                key,
+                BufferState {
+                    lines: self.editor.lines.clone(),
+                    dirty: self.editor.is_dirty,
+                    line_ending: self.editor.line_ending.clone(),
+                    trailing_newline: self.editor.trailing_newline,
+                },
+            );
+        }
+    }
+
+    /// Auto-save the current buffer to disk if dirty, then cache it.
+    /// Called when leaving the current file (switching files, `new`, etc.).
+    /// On successful save → clears the recovery snapshot.
+    /// On failed save → keeps buffer dirty + recovery intact as a safety net.
+    fn leave_current_buffer(&mut self) {
+        let Some(f) = self.editor.filename.clone() else {
+            return;
+        };
+        let key = Self::normalize_path(&f);
+
+        if self.editor.is_dirty {
+            let mut content = self.editor.lines.join(&self.editor.line_ending);
+            if self.editor.trailing_newline {
+                content.push_str(&self.editor.line_ending);
+            }
+            match std::fs::write(&key, content) {
+                Ok(_) => {
+                    self.editor.is_dirty = false;
+                    self.recovery.clear_recovery_cache(&key);
+                    self.command_history
+                        .push((format!("auto-saved: {}", key), true));
+                }
+                Err(e) => {
+                    self.command_history
+                        .push((format!("auto-save failed: {}: {}", key, e), false));
+                }
+            }
+        }
+
+        self.buffer_cache.insert(
+            key,
+            BufferState {
+                lines: self.editor.lines.clone(),
+                dirty: self.editor.is_dirty,
+                line_ending: self.editor.line_ending.clone(),
+                trailing_newline: self.editor.trailing_newline,
+            },
+        );
+    }
+
+    /// Propagate buffer changes to LSP + recovery cache. Call this after any
+    /// path that mutates `editor.lines` (typed edits, palette commands, paste).
+    fn sync_editor_after_change(&mut self) {
+        if let Some(ref f) = self.editor.filename {
+            self.doc_version += 1;
+            let text = self.editor.lines.join("\n");
+            let _ = self.lsp_client.notify_change(f, self.doc_version, &text);
             if self.editor.is_dirty {
-                let _ = self
-                    .recovery_cache
-                    .write_recovery_cache(filename, &self.editor.lines);
+                let _ = self.recovery.write_recovery_cache(f, &self.editor.lines);
             }
         }
     }
 
-    fn sync_buffer_to_lsp(&mut self) {
-        if let Some(ref filename) = self.editor.filename {
-            self.doc_version += 1;
-            let full_text = self.editor.lines.join("\n");
-            let _ = self
-                .lsp_client
-                .notify_change(filename, self.doc_version, &full_text);
-        }
-    }
-
-    fn set_active_buffer(&mut self, path: String, lines: Vec<String>, dirty: bool) {
-        self.editor.filename = Some(path.clone());
-        self.editor.lines = lines.clone();
-        self.editor.cursor = Cursor { row: 0, col: 0 };
-        self.editor.row_offset = 0;
-        self.editor.col_offset = 0;
-        self.editor.is_dirty = dirty;
-        self.buffer_cache.insert(path, (lines, dirty));
-    }
-
     fn open_buffered_file(&mut self, path_str: &str) -> Result<()> {
-        self.cache_current_buffer();
-        let path = Self::normalize_path(path_str);
-        let full_text = std::fs::read_to_string(&path).unwrap_or_default();
-        let _ = self.lsp_client.open_file(&path, &full_text);
+        let canonical = Self::normalize_path(path_str);
 
-        if let Some((lines, dirty)) = self
-            .buffer_cache
-            .get(&path)
-            .map(|(l, d)| (l.clone(), *d))
-        {
-            self.set_active_buffer(path, lines, dirty);
-        } else if let Some(lines) = self.recovery_cache.load_recovery_cache(&path) {
-            self.set_active_buffer(path.clone(), lines, true);
-            self.push_history(format!("Recovered unsaved cache for {}", path), true);
-        } else {
-            self.editor.open(&path)?;
-            let lines = self.editor.lines.clone();
-            let dirty = self.editor.is_dirty;
-            self.set_active_buffer(path, lines, dirty);
+        // Don't auto-save if we're just re-opening the same file
+        let same_as_current = match self.editor.filename.as_deref() {
+            Some(f) => Self::normalize_path(f) == canonical,
+            None => false,
+        };
+        if !same_as_current {
+            self.leave_current_buffer();
         }
 
-        self.sync_buffer_to_lsp();
+        // 1. In-memory cache
+        if let Some(buf) = self.buffer_cache.get(&canonical).cloned() {
+            self.editor.lines = buf.lines;
+            self.editor.filename = Some(canonical.clone());
+            self.editor.cursor = editor::Cursor { row: 0, col: 0 };
+            self.editor.is_dirty = buf.dirty;
+            self.editor.line_ending = buf.line_ending;
+            self.editor.trailing_newline = buf.trailing_newline;
+
+            let text = self.editor.lines.join("\n");
+            self.doc_version += 1;
+            let _ = self.lsp_client.open_file(&canonical, &text);
+            let _ = self.lsp_client.notify_change(&canonical, self.doc_version, &text);
+            return Ok(());
+        }
+
+        // 2. Crash recovery cache
+        if let Some(lines) = self.recovery.load_recovery_cache(&canonical) {
+            // Preserve disk file's line-ending metadata
+            let (ending, trailing) = if let Ok(raw) = std::fs::read_to_string(&canonical) {
+                let e = if raw.contains("\r\n") { "\r\n".to_string() } else { "\n".to_string() };
+                let t = raw.ends_with('\n');
+                (e, t)
+            } else {
+                ("\n".to_string(), true)
+            };
+
+            self.editor.lines = lines;
+            self.editor.filename = Some(canonical.clone());
+            self.editor.cursor = editor::Cursor { row: 0, col: 0 };
+            self.editor.is_dirty = true;
+            self.editor.line_ending = ending;
+            self.editor.trailing_newline = trailing;
+
+            self.buffer_cache.insert(
+                canonical.clone(),
+                BufferState {
+                    lines: self.editor.lines.clone(),
+                    dirty: true,
+                    line_ending: self.editor.line_ending.clone(),
+                    trailing_newline: self.editor.trailing_newline,
+                },
+            );
+
+            self.command_history
+                .push((format!("♻ Recovered: {}", canonical), true));
+
+            let text = self.editor.lines.join("\n");
+            self.doc_version += 1;
+            let _ = self.lsp_client.open_file(&canonical, &text);
+            return Ok(());
+        }
+
+        // 3. Disk load
+        self.editor.open(&canonical)?;
+        let buf = BufferState {
+            lines: self.editor.lines.clone(),
+            dirty: self.editor.is_dirty,
+            line_ending: self.editor.line_ending.clone(),
+            trailing_newline: self.editor.trailing_newline,
+        };
+        self.buffer_cache.insert(canonical.clone(), buf);
+        self.editor.filename = Some(canonical.clone());
+
+        let text = self.editor.lines.join("\n");
+        self.doc_version += 1;
+        let _ = self.lsp_client.open_file(&canonical, &text);
+        let _ = self.lsp_client.notify_change(&canonical, self.doc_version, &text);
         Ok(())
     }
 
     fn new_buffered_file(&mut self, path_str: &str) -> Result<()> {
-        self.cache_current_buffer();
-        let path = Self::normalize_path(path_str);
-        if Path::new(&path).exists() {
-            return self.open_buffered_file(&path);
+        let canonical = Self::normalize_path(path_str);
+        if std::path::Path::new(&canonical).exists() {
+            return self.open_buffered_file(&canonical);
         }
-        self.set_active_buffer(path.clone(), vec![String::new()], true);
+
+        self.leave_current_buffer();
+
+        // Recovery check — a "new" file that was created earlier, typed into,
+        // then lost to a crash
+        if let Some(lines) = self.recovery.load_recovery_cache(&canonical) {
+            self.editor.filename = Some(canonical.clone());
+            self.editor.lines = lines;
+            self.editor.cursor = editor::Cursor { row: 0, col: 0 };
+            self.editor.is_dirty = true;
+            self.editor.line_ending = "\n".to_string();
+            self.editor.trailing_newline = true;
+
+            self.buffer_cache.insert(
+                canonical.clone(),
+                BufferState {
+                    lines: self.editor.lines.clone(),
+                    dirty: true,
+                    line_ending: "\n".to_string(),
+                    trailing_newline: true,
+                },
+            );
+            self.command_history
+                .push((format!("♻ Recovered new: {}", canonical), true));
+
+            let text = self.editor.lines.join("\n");
+            self.doc_version += 1;
+            let _ = self.lsp_client.open_file(&canonical, &text);
+            return Ok(());
+        }
+
+        // Fresh empty file
+        self.editor.filename = Some(canonical.clone());
+        self.editor.lines = vec![String::new()];
+        self.editor.cursor = editor::Cursor { row: 0, col: 0 };
+        self.editor.is_dirty = true;
+        self.editor.line_ending = "\n".to_string();
+        self.editor.trailing_newline = true;
+        self.buffer_cache.insert(
+            canonical.clone(),
+            BufferState {
+                lines: self.editor.lines.clone(),
+                dirty: true,
+                line_ending: "\n".to_string(),
+                trailing_newline: true,
+            },
+        );
         self.doc_version += 1;
-        let _ = self.lsp_client.open_file(&path, "");
+        let _ = self.lsp_client.open_file(&canonical, "");
         Ok(())
     }
 
+    /// Saves ONLY dirty buffers. Clean ones are skipped so we don't rewrite
+    /// files the user never touched. Preserves per-buffer line endings.
+    /// Clears the recovery snapshot for every successfully saved file.
     fn save_all_buffers(&mut self) -> Result<String, String> {
         self.cache_current_buffer();
         if self.buffer_cache.is_empty() {
-            let res = self.editor.save().map_err(|e| e.to_string());
-            if res.is_ok() {
-                if let Some(ref fname) = self.editor.filename {
-                    self.recovery_cache.clear_recovery_cache(fname);
-                }
+            return self.editor.save().map_err(|e| e.to_string());
+        }
+        let mut saved = 0;
+        for (path, buf) in &self.buffer_cache {
+            if !buf.dirty {
+                continue;
             }
-            return res;
+            let mut content = buf.lines.join(&buf.line_ending);
+            if buf.trailing_newline {
+                content.push_str(&buf.line_ending);
+            }
+            std::fs::write(path, content).map_err(|e| format!("save {}: {}", path, e))?;
+            self.recovery.clear_recovery_cache(path);
+            saved += 1;
         }
-
-        let mut saved_count = 0;
-        for (path_str, (lines, _)) in &self.buffer_cache {
-            let mut content = lines.join("\n");
-            content.push('\n');
-            std::fs::write(path_str, content)
-                .map_err(|e| format!("Failed to save {}: {}", path_str, e))?;
-            self.recovery_cache.clear_recovery_cache(path_str);
-            saved_count += 1;
-        }
-        for (_, dirty) in self.buffer_cache.values_mut() {
-            *dirty = false;
+        for buf in self.buffer_cache.values_mut() {
+            buf.dirty = false;
         }
         self.editor.is_dirty = false;
-        Ok(format!("Successfully saved {} buffer(s) to disk.", saved_count))
+        Ok(format!("Saved {} buffer(s).", saved))
     }
 
-    fn copy_to_clipboard(&mut self, text: String, ok_msg: &str) {
-        self.clipboard = text.clone();
-        let mut clip = SystemClipboard::new();
-        let (msg, ok) = match clip.set_text(&text) {
-            Ok(_) => (ok_msg.to_string(), true),
-            Err(e) => (format!("Copied internally (warn: {})", e), false),
-        };
-        self.push_history(msg, ok);
+    fn handle_paste_input(&mut self, text: &str) {
+        // Normalize CRLF → LF so pasting from a Windows clipboard doesn't
+        // inject stray \r into line content.
+        let text = text.replace("\r\n", "\n");
+        if self.palette.is_active {
+            self.palette.input_buffer.push_str(&text);
+        } else if self.editor.filename.is_some() {
+            for c in text.chars() {
+                if c == '\n' {
+                    self.editor.insert_newline();
+                } else {
+                    self.editor.insert_char(c);
+                }
+            }
+            self.sync_editor_after_change();
+        }
     }
 
     async fn handle_key_input(
@@ -202,39 +463,46 @@ impl AppState {
         key: crossterm::event::KeyEvent,
         diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
     ) -> bool {
-        if process::is_esc(&key) {
-            if self.palette.is_active {
-                self.palette.is_active = false;
-                self.term_scroll = 0;
-            }
+        let is_alt = |c: char| {
+            key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char(c)
+        };
+
+        // Alt hotkeys take priority regardless of tree/palette state.
+        // (Previously they were unreachable when the file tree was open.)
+        if is_alt('e') {
+            self.file_tree.refresh();
+            self.file_tree.is_visible = !self.file_tree.is_visible;
+        } else if is_alt('l') {
+            self.show_lsp_pane = !self.show_lsp_pane;
         } else if process::is_alt_t(&key) {
             self.palette.is_active = !self.palette.is_active;
-            if !self.palette.is_active {
-                self.term_scroll = 0;
+        } else if process::is_esc(&key) {
+            if self.file_tree.is_visible {
+                self.file_tree.is_visible = false;
+            } else if self.palette.is_active {
+                self.palette.is_active = false;
             }
-        } else if process::is_alt_l(&key) {
-            self.show_lsp_pane = !self.show_lsp_pane;
+        } else if self.file_tree.is_visible {
+            match key.code {
+                KeyCode::Up => self.file_tree.move_selection(-1),
+                KeyCode::Down => self.file_tree.move_selection(1),
+                KeyCode::Enter => {
+                    if let Some(path) = self.file_tree.toggle_selected() {
+                        let p = path.to_string_lossy().to_string();
+                        if let Err(e) = self.open_buffered_file(&p) {
+                            self.command_history.push((format!("open: {}", e), false));
+                        }
+                        self.file_tree.is_visible = false;
+                    }
+                }
+                _ => {}
+            }
         } else if self.palette.is_active {
             self.handle_terminal_input(key, diag_tx).await;
         } else {
             self.handle_editor_input(key);
         }
-        true
-    }
-
-    fn handle_paste_input(&mut self, pasted_text: &str) {
-        if self.palette.is_active {
-            self.palette.input_buffer.push_str(pasted_text);
-        } else if self.editor.filename.is_some() {
-            for c in pasted_text.chars() {
-                if c == '\n' {
-                    self.editor.insert_newline();
-                } else {
-                    self.editor.insert_char(c);
-                }
-            }
-            self.sync_buffer_to_lsp();
-        }
+        !self.should_exit
     }
 
     async fn handle_terminal_input(
@@ -242,76 +510,153 @@ impl AppState {
         key: crossterm::event::KeyEvent,
         diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
     ) {
-        let step = self.last_editor_height.max(1);
         match key.code {
-            KeyCode::PageUp => self.scroll(-(step as isize)),
-            KeyCode::PageDown => self.scroll(step as isize),
             KeyCode::Enter => {
+                let raw = self.palette.input_buffer.trim().to_string();
+
+                if let Some(theme_name) = raw.strip_prefix("theme:") {
+                    self.current_theme = Theme::from_input(theme_name);
+                    self.palette.input_buffer.clear();
+                    return;
+                }
+
                 let action = self.palette.parse_command(self.editor.filename.as_deref());
                 match action {
-                    PaletteAction::Quit => self.should_exit = true,
-                    PaletteAction::SaveAndQuit => match self.save_all_buffers() {
-                        Ok(m) => {
-                            self.push_history(m, true);
-                            self.should_exit = true;
-                        }
-                        Err(e) => self.push_history(format!("Save Error (Abort Exit): {}", e), false),
-                    },
-                    PaletteAction::SaveAll => match self.save_all_buffers() {
-                        Ok(m) => self.push_history(m, true),
-                        Err(e) => self.push_history(format!("Save All Error: {}", e), false),
-                    },
-                    PaletteAction::CopyTerm => {
-                        let text = self.command_history.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>().join("\n");
-                        self.copy_to_clipboard(text, "Copied full terminal history to clipboard.");
-                    }
-                    PaletteAction::CopyLsp => {
-                        let text = self.current_diagnostics.iter().flat_map(|(uri, diags)| {
-                            let name = uri.rsplit('/').next().unwrap_or(uri);
-                            diags.iter().map(move |d| format!("{}:L{}: {}", name, d.line, d.message))
-                        }).collect::<Vec<_>>().join("\n");
-                        self.copy_to_clipboard(text, "Copied active LSP diagnostics to clipboard.");
-                    }
-                    PaletteAction::New(ref f) if !f.is_empty() => match self.new_buffered_file(f) {
-                        Ok(_) => self.push_history(format!("Created/Opened file: {}", f), true),
-                        Err(e) => self.push_history(format!("Error creating file: {}", e), false),
-                    },
-                    PaletteAction::Code(ref f) | PaletteAction::Switch(ref f) if !f.is_empty() => {
-                        match self.open_buffered_file(f) {
-                            Ok(_) => self.push_history(format!("Opened file: {}", f), true),
-                            Err(e) => self.push_history(format!("Error opening file: {}", e), false),
-                        }
-                    }
-                    _ => {
-                        let lsp_cmd = match &action {
-                            PaletteAction::SetLsp(cmd) if !cmd.is_empty() => Some(cmd.clone()),
-                            _ => None,
-                        };
-                        let mutates = matches!(&action, PaletteAction::Paste | PaletteAction::PasteReplace { .. });
-                        let (msg, ok) = self.palette.execute_action(action, &mut self.editor, &mut self.clipboard).await;
-                        if mutates && ok {
-                            self.sync_buffer_to_lsp();
-                        }
-                        if let Some(cmd) = lsp_cmd {
-                            let dir = std::env::current_dir().unwrap_or_default().to_string_lossy().to_string();
-                            let lang = self.editor.filename.as_deref().map(lsp::get_language_id)
-                                .unwrap_or_else(|| lsp::detect_workspace_language(&dir).unwrap_or("plaintext"));
-                            match self.lsp_client.init_workspace(&cmd, lang, &dir, diag_tx.clone()).await {
-                                Ok(_) => {
-                                    self.show_lsp_pane = true;
-                                    self.push_history(format!("LSP server '{}' initialized.", cmd), true);
-                                }
-                                Err(e) => self.push_history(format!("Failed to start LSP server '{}': {}", cmd, e), false),
+                    palette::PaletteAction::Quit => {
+                        // `:q!` = explicit discard. Clear recovery for any
+                        // buffer still dirty in this session.
+                        self.cache_current_buffer();
+                        for (path, buf) in &self.buffer_cache {
+                            if buf.dirty {
+                                self.recovery.clear_recovery_cache(path);
                             }
                         }
-                        self.push_history(msg, ok);
+                        self.should_exit = true;
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::SaveAll => {
+                        match self.save_all_buffers() {
+                            Ok(m) => self.command_history.push((m, true)),
+                            Err(e) => self.command_history.push((e, false)),
+                        }
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::Tree => {
+                        self.file_tree.refresh();
+                        self.file_tree.is_visible = !self.file_tree.is_visible;
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::New(ref f) if !f.is_empty() => {
+                        match self.new_buffered_file(f) {
+                            Ok(_) => self.command_history.push((format!("new: {}", f), true)),
+                            Err(e) => self.command_history.push((format!("new err: {}", e), false)),
+                        }
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::Code(ref f)
+                    | palette::PaletteAction::Switch(ref f)
+                        if !f.is_empty() =>
+                    {
+                        match self.open_buffered_file(f) {
+                            Ok(_) => self.command_history.push((format!("open: {}", f), true)),
+                            Err(e) => self.command_history.push((format!("open err: {}", e), false)),
+                        }
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::Theme(ref name) => {
+                        self.current_theme = Theme::from_input(name);
+                        self.command_history.push((format!("theme: {}", name), true));
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::CopyTerm => {
+                        let text: String = self
+                            .command_history
+                            .iter()
+                            .map(|(m, _)| m.clone())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.clipboard = text.clone();
+                        let _ = self.system_clipboard.set_text(&text);
+                        self.command_history.push(("copied history".into(), true));
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::CopyLsp => {
+                        let text: String = self
+                            .current_diagnostics
+                            .iter()
+                            .flat_map(|(u, ds)| {
+                                let f = u.rsplit('/').next().unwrap_or(u);
+                                ds.iter().map(move |d| format!("{}:L{}: {}", f, d.line, d.message))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.clipboard = text.clone();
+                        let _ = self.system_clipboard.set_text(&text);
+                        self.command_history.push(("copied LSP".into(), true));
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    _ => {}
+                }
+
+                let lsp_cmd = match &action {
+                    palette::PaletteAction::SetLsp(c) if !c.is_empty() => Some(c.clone()),
+                    _ => None,
+                };
+
+                let (msg, ok) = self
+                    .palette
+                    .execute_action(
+                        action,
+                        &mut self.editor,
+                        &mut self.clipboard,
+                        &mut self.system_clipboard,
+                    )
+                    .await;
+
+                // Palette mutations (cut/del/paste a-b) need to reach LSP + recovery
+                self.sync_editor_after_change();
+
+                if let Some(cmd) = lsp_cmd {
+                    let curr = std::env::current_dir()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let lang = self
+                        .editor
+                        .filename
+                        .as_deref()
+                        .map(lsp::get_language_id)
+                        .unwrap_or_else(|| {
+                            lsp::detect_workspace_language(&curr).unwrap_or("plaintext")
+                        });
+                    match self
+                        .lsp_client
+                        .init_workspace(&cmd, lang, &curr, diag_tx.clone())
+                        .await
+                    {
+                        Ok(_) => {
+                            self.show_lsp_pane = true;
+                            self.command_history
+                                .push((format!("LSP: {}", cmd), true));
+                        }
+                        Err(e) => self
+                            .command_history
+                            .push((format!("LSP failed: {}", e), false)),
                     }
                 }
+
+                self.command_history.push((msg, ok));
                 self.palette.input_buffer.clear();
             }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.palette.input_buffer.push(c);
-            }
+            KeyCode::Char(c) => self.palette.input_buffer.push(c),
             KeyCode::Backspace => {
                 self.palette.input_buffer.pop();
             }
@@ -320,19 +665,28 @@ impl AppState {
     }
 
     fn handle_editor_input(&mut self, key: crossterm::event::KeyEvent) {
-        let step = self.last_editor_height.max(1) as isize;
-        let has_file = self.editor.filename.is_some();
-        let plain_key = !key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
         let mut changed = false;
-
         match key.code {
-            KeyCode::Char(c) if has_file && plain_key => { self.editor.insert_char(c); changed = true; }
-            KeyCode::Tab if has_file => { self.editor.insert_tab(); changed = true; }
-            KeyCode::Enter if has_file => { self.editor.insert_newline(); changed = true; }
-            KeyCode::Backspace if has_file => { self.editor.backspace(); changed = true; }
-            KeyCode::Delete if has_file => { self.editor.delete_char(); changed = true; }
-            KeyCode::PageUp => self.editor.move_cursor(-step, 0),
-            KeyCode::PageDown => self.editor.move_cursor(step, 0),
+            KeyCode::Char(c) if self.editor.filename.is_some() => {
+                self.editor.insert_char(c);
+                changed = true;
+            }
+            KeyCode::Tab if self.editor.filename.is_some() => {
+                self.editor.insert_tab();
+                changed = true;
+            }
+            KeyCode::Enter if self.editor.filename.is_some() => {
+                self.editor.insert_newline();
+                changed = true;
+            }
+            KeyCode::Backspace if self.editor.filename.is_some() => {
+                self.editor.backspace();
+                changed = true;
+            }
+            KeyCode::Delete if self.editor.filename.is_some() => {
+                self.editor.delete_char();
+                changed = true;
+            }
             KeyCode::Left => self.editor.move_cursor(0, -1),
             KeyCode::Right => self.editor.move_cursor(0, 1),
             KeyCode::Up => self.editor.move_cursor(-1, 0),
@@ -340,307 +694,347 @@ impl AppState {
             _ => {}
         }
         if changed {
-            self.sync_buffer_to_lsp();
+            self.sync_editor_after_change();
         }
     }
 }
 
-fn clip(s: &str, w: usize) -> String {
-    s.chars().take(w).collect()
-}
+// ==========================================
+// RENDER
+// ==========================================
 
-fn draw_frame(out: &mut std::io::Stdout, state: &mut AppState) -> Result<()> {
-    let (cols, rows) = term_size()?;
-    let (cols, rows) = (cols as usize, rows as usize);
-    let p = palette_for(state.editor.current_theme);
+fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Result<()> {
+    let p = palette_for(state.current_theme);
 
-    let term_h = if state.palette.is_active {
-        rows.saturating_sub(3).clamp(1, 12)
-    } else {
-        1
-    };
-    let body_top = 1usize;
-    let body_h = rows.saturating_sub(2 + term_h).max(1);
-    let pane_top = body_top + body_h;
-    let cmd_row = rows.saturating_sub(1);
+    let (w, h) = size;
+    let banner_h = 1u16;
+    let status_h = 1u16;
+    let prompt_h = 1u16;
+    let term_h: u16 = if state.palette.is_active { 10 } else { 0 };
 
-    queue!(out, Hide, SetBackgroundColor(NIGHT_GARDEN), Clear(ClearType::All))?;
+    let main_y = banner_h;
+    let main_h = h.saturating_sub(banner_h + status_h + prompt_h + term_h);
+    let term_y = main_y + main_h;
+    let status_y = term_y + term_h;
+    let prompt_y = status_y + status_h;
 
-    // Top banner: Ghost Lavender title on Phantom Shadow bar
-    let banner = format!(" ELIDE — Theme: {:?}", state.editor.current_theme);
-    queue!(
+    screen::begin_frame(out)?;
+
+    // ── Banner ────────────────────────────────────────────────
+    let banner = " 🌸 ELIDE v3.0.0-lite — Hakugyokurou 🌸 ";
+    screen::put(
         out,
-        MoveTo(0, 0),
-        SetBackgroundColor(PHANTOM_SHADOW),
-        Print(" ".repeat(cols)),
-        MoveTo(0, 0),
-        SetForegroundColor(GHOST_LAVENDER),
-        Print(clip(&banner, cols)),
-        ResetColor
+        0,
+        0,
+        banner,
+        &screen::Style::new(p.hint, p.bg_main).bold(),
     )?;
 
-    let lsp_w = if state.show_lsp_pane && cols >= 20 {
-        cols / 4
-    } else {
-        0
-    };
-    let ed_w = cols.saturating_sub(lsp_w);
-    let inner_ed_h = body_h.saturating_sub(2).max(1);
-    let inner_ed_w = ed_w.saturating_sub(10).max(1);
-    state.last_editor_height = inner_ed_h;
+    // ── Layout (tree + editor + LSP can all coexist) ──────────
+    let tree_w = if state.file_tree.is_visible { w * 22 / 100 } else { 0 };
+    let lsp_w = if state.show_lsp_pane { w * 25 / 100 } else { 0 };
+    let editor_x = tree_w;
+    let editor_w = w.saturating_sub(tree_w).saturating_sub(lsp_w);
 
-    let visible_lines = state.editor.render_visible_lines(inner_ed_w, inner_ed_h);
-    let ed_border = if !state.palette.is_active {
-        p.focus_border
-    } else {
-        p.border
-    };
-
-    for r in 0..body_h {
-        let y = (body_top + r) as u16;
-        queue!(
+    // ── File tree ─────────────────────────────────────────────
+    if state.file_tree.is_visible && tree_w > 0 {
+        let focused = !state.palette.is_active;
+        let border = if focused { p.focus_border } else { p.border };
+        screen::draw_box(out, 0, main_y, tree_w, main_h, border, p.bg_panel)?;
+        screen::put(
             out,
-            MoveTo(0, y),
-            SetBackgroundColor(p.bg_panel),
-            Print(" ".repeat(ed_w))
+            1,
+            main_y,
+            " 📁 Workspace ",
+            &screen::Style::new(p.accent, p.bg_panel).bold(),
         )?;
-        if r == 0 {
-            queue!(
-                out,
-                MoveTo(0, y),
-                SetForegroundColor(ed_border),
-                Print(clip("┌─ Editor ", ed_w))
-            )?;
-        } else if r + 1 == body_h {
-            queue!(
-                out,
-                MoveTo(0, y),
-                SetForegroundColor(ed_border),
-                Print(clip(&"─".repeat(ed_w), ed_w))
-            )?;
-        } else if let Some((lno, txt)) = visible_lines.get(r - 1) {
-            let avail = ed_w.saturating_sub(2);
-            queue!(
-                out,
-                MoveTo(1, y),
-                SetForegroundColor(ANTIQUE_GOLD),
-                Print(clip(lno, avail)),
-                SetForegroundColor(PHANTOM_SILVER),
-                Print(clip(txt, avail.saturating_sub(lno.chars().count())))
-            )?;
+
+        let inner_h = main_h.saturating_sub(2);
+        let inner_w = tree_w.saturating_sub(2) as usize;
+        for (i, node) in state
+            .file_tree
+            .nodes
+            .iter()
+            .enumerate()
+            .take(inner_h as usize)
+        {
+            let y = main_y + 1 + i as u16;
+            let indent = "  ".repeat(node.depth);
+            let prefix = if node.is_dir {
+                if state.file_tree.expanded_dirs.contains(&node.path) {
+                    "📂 "
+                } else {
+                    "📁 "
+                }
+            } else {
+                "📄 "
+            };
+            let label = format!("{}{}{}", indent, prefix, node.name);
+            let trunc: String = label.chars().take(inner_w).collect();
+
+            let selected = i == state.file_tree.selected_idx;
+            let style = if selected {
+                screen::Style::new(p.text, p.selected_file).bold()
+            } else {
+                let fg = file_icon_color(&node.name, node.is_dir, p);
+                screen::Style::new(fg, p.bg_panel)
+            };
+            screen::put(out, 1, y, &trunc, &style)?;
         }
     }
 
-    if state.show_lsp_pane && lsp_w > 2 {
-        let lsp_x = ed_w as u16;
-        let mut entries: Vec<(String, crossterm::style::Color)> = Vec::new();
+    // ── Editor ────────────────────────────────────────────────
+    if editor_w > 0 {
+        let focused = !state.palette.is_active && !state.file_tree.is_visible;
+        let border = if focused { p.focus_border } else { p.border };
+        screen::draw_box(out, editor_x, main_y, editor_w, main_h, border, p.bg_panel)?;
+        screen::put(
+            out,
+            editor_x + 1,
+            main_y,
+            " Editor ",
+            &screen::Style::new(p.accent, p.bg_panel).bold(),
+        )?;
+
+        let inner_w = editor_w.saturating_sub(10) as usize;
+        let inner_h = main_h.saturating_sub(2) as usize;
+        let visible = state.editor.render_visible_lines(inner_w, inner_h);
+
+        for (i, vl) in visible.iter().enumerate() {
+            let y = main_y + 1 + i as u16;
+            let is_cursor_line = vl.row_num == state.editor.cursor.row + 1;
+
+            let num = format!("{:3} │ ", vl.row_num);
+            let num_color = if is_cursor_line { p.accent } else { p.comment };
+            screen::put(
+                out,
+                editor_x + 1,
+                y,
+                &num,
+                &screen::Style::new(num_color, p.bg_panel),
+            )?;
+
+            let spans = highlight_line(&vl.text, p);
+            let mut x = editor_x + 6;
+            let max_x = editor_x + editor_w.saturating_sub(1);
+            for (text, color) in spans {
+                if x >= max_x {
+                    break;
+                }
+                screen::put(out, x, y, &text, &screen::Style::new(color, p.bg_panel))?;
+                x += UnicodeWidthStr::width(text.as_str()) as u16;
+            }
+        }
+    }
+
+    // ── LSP pane (works alongside tree now) ───────────────────
+    if state.show_lsp_pane && lsp_w > 0 {
+        let lsp_x = w - lsp_w;
+        screen::draw_box(out, lsp_x, main_y, lsp_w, main_h, p.border, p.bg_panel)?;
+        screen::put(
+            out,
+            lsp_x + 1,
+            main_y,
+            " LSP ",
+            &screen::Style::new(p.accent, p.bg_panel).bold(),
+        )?;
+
+        let inner_h = main_h.saturating_sub(2);
+        let inner_w = lsp_w.saturating_sub(2) as usize;
+        let mut row = 0u16;
+
         if state.current_diagnostics.is_empty() {
-            entries.push(("Nominal (No Diags)".to_string(), PALE_JADE));
+            screen::put(
+                out,
+                lsp_x + 1,
+                main_y + 1,
+                "Nominal (No Diagnostics)",
+                &screen::Style::new(p.success, p.bg_panel),
+            )?;
         } else {
-            for (uri, diags) in &state.current_diagnostics {
-                let name = uri.rsplit('/').next().unwrap_or(uri);
+            for (uri, diags) in state.current_diagnostics.iter() {
+                let fname = uri.rsplit('/').next().unwrap_or(uri);
                 for d in diags {
-                    let col = match d.severity {
+                    if row >= inner_h {
+                        break;
+                    }
+                    let color = match d.severity {
                         Some(1) => p.error,
                         Some(2) => p.warning,
+                        Some(3) => p.info,
+                        Some(4) => p.hint,
                         _ => p.hint,
                     };
-                    entries.push((format!("{}:L{}: {}", name, d.line, d.message), col));
+                    let line = format!("{}:L{}: {}", fname, d.line, d.message);
+                    let trunc: String = line.chars().take(inner_w).collect();
+                    screen::put(
+                        out,
+                        lsp_x + 1,
+                        main_y + 1 + row,
+                        &trunc,
+                        &screen::Style::new(color, p.bg_panel),
+                    )?;
+                    row += 1;
                 }
             }
         }
-        let inner_lsp_w = lsp_w.saturating_sub(2);
-        for r in 0..body_h {
-            let y = (body_top + r) as u16;
-            queue!(
-                out,
-                MoveTo(lsp_x, y),
-                SetBackgroundColor(p.surface_elevated),
-                Print(" ".repeat(lsp_w))
-            )?;
-            if r == 0 {
-                queue!(
-                    out,
-                    MoveTo(lsp_x, y),
-                    SetForegroundColor(MOONLIT_BLUE),
-                    Print(clip("│ LSP ", lsp_w))
-                )?;
-            } else if r + 1 == body_h {
-                queue!(
-                    out,
-                    MoveTo(lsp_x, y),
-                    SetForegroundColor(p.border),
-                    Print(clip(&"─".repeat(lsp_w), lsp_w))
-                )?;
-            } else if let Some((msg, col)) = entries.get(r - 1) {
-                queue!(
-                    out,
-                    MoveTo(lsp_x + 1, y),
-                    SetForegroundColor(*col),
-                    Print(clip(msg, inner_lsp_w))
-                )?;
-            }
+    }
+
+    // ── Terminal pane (when palette active) ───────────────────
+    if term_h > 0 {
+        let start = state.command_history.len().saturating_sub(term_h as usize);
+        let slice = &state.command_history[start..];
+        for (i, (msg, ok)) in slice.iter().enumerate() {
+            let y = term_y + i as u16;
+            let color = if *ok { p.term_text } else { p.term_error };
+            let trunc: String = msg.chars().take(w as usize).collect();
+            screen::put(out, 1, y, &trunc, &screen::Style::new(color, p.term_bg))?;
         }
     }
 
-    if state.palette.is_active {
-        let inner_h = term_h.saturating_sub(2).max(1);
-        let all: Vec<String> = state
-            .command_history
-            .iter()
-            .flat_map(|(m, _)| m.lines().map(str::to_string))
-            .collect();
-        let max_scroll = all.len().saturating_sub(inner_h);
-        state.term_scroll = state.term_scroll.min(max_scroll);
-        let start = max_scroll.saturating_sub(state.term_scroll);
-        let shown: Vec<&String> = all.iter().skip(start).take(inner_h).collect();
-
-        for r in 0..term_h {
-            let y = (pane_top + r) as u16;
-            queue!(
-                out,
-                MoveTo(0, y),
-                SetBackgroundColor(p.term_bg),
-                Print(" ".repeat(cols))
-            )?;
-            if r == 0 {
-                let title = if state.term_scroll > 0 {
-                    format!("┌─ Terminal Output (+{} up) ", state.term_scroll)
-                } else {
-                    "┌─ Terminal Output ".to_string()
-                };
-                queue!(
-                    out,
-                    MoveTo(0, y),
-                    SetForegroundColor(CHERRY_BLOSSOM),
-                    Print(clip(&title, cols))
-                )?;
-            } else if r + 1 == term_h {
-                queue!(
-                    out,
-                    MoveTo(0, y),
-                    SetForegroundColor(p.focus_border),
-                    Print(clip(&"─".repeat(cols), cols))
-                )?;
-            } else if let Some(line) = shown.get(r - 1) {
-                queue!(
-                    out,
-                    MoveTo(1, y),
-                    SetForegroundColor(p.term_text),
-                    Print(clip(line, cols.saturating_sub(2)))
-                )?;
-            }
+    // ── Status bar ────────────────────────────────────────────
+    let file = state.editor.filename.as_deref().unwrap_or("[no file]");
+    let status_enum = if let Some((_, ok)) = state.command_history.last() {
+        if !ok {
+            colors::Status::Error
+        } else if state.editor.is_dirty {
+            colors::Status::Modified
+        } else {
+            colors::Status::Saved
         }
+    } else if state.editor.is_dirty {
+        colors::Status::Modified
     } else {
-        let status = match state.command_history.last() {
-            Some((_, false)) => colors::Status::Error,
-            _ if state.editor.is_dirty => colors::Status::Modified,
-            _ => colors::Status::Saved,
-        };
-        let line = format!(
-            " File: {} [{:?}] | R:{} C:{}",
-            state.editor.filename.as_deref().unwrap_or("[No File]"),
-            status,
-            state.editor.cursor.row + 1,
-            state.editor.cursor.col + 1
-        );
-        queue!(
+        colors::Status::Saved
+    };
+    let status_color = colors::color_for_status_in(state.current_theme, status_enum);
+    let status_style = if matches!(
+        colors::attribute_for_status(status_enum),
+        crossterm::style::Attribute::Bold
+    ) {
+        screen::Style::new(status_color, p.bg_main).bold()
+    } else {
+        screen::Style::new(status_color, p.bg_main)
+    };
+    let status = format!(
+        " {} [{}] | R:{} C:{} ",
+        file,
+        match status_enum {
+            colors::Status::Saved => "saved",
+            colors::Status::Modified => "modified",
+            colors::Status::Error => "error",
+        },
+        state.editor.cursor.row + 1,
+        state.editor.cursor.col + 1
+    );
+    screen::put(out, 0, status_y, &status, &status_style)?;
+
+    // ── Prompt / command input ────────────────────────────────
+    if state.palette.is_active {
+        let prompt_text = format!(" : {}_", state.palette.input_buffer);
+        screen::put(
             out,
-            MoveTo(0, pane_top as u16),
-            SetBackgroundColor(NIGHT_GARDEN),
-            SetForegroundColor(colors::color_for_status_in(state.editor.current_theme, status)),
-            SetAttribute(colors::attribute_for_status(status)),
-            Print(clip(&line, cols)),
-            SetAttribute(Attribute::Reset)
+            0,
+            prompt_y,
+            &prompt_text,
+            &screen::Style::new(p.term_command, p.input_bg),
+        )?;
+    } else {
+        let prompt = " : (Alt+T term, Alt+E tree, Alt+L LSP) ";
+        screen::put(
+            out,
+            0,
+            prompt_y,
+            prompt,
+            &screen::Style::new(p.placeholder, p.bg_main),
         )?;
     }
 
-    let (prompt, p_bg, p_fg) = if state.palette.is_active {
-        (
-            format!(" : {}", state.palette.input_buffer),
-            p.input_bg,
-            CHERRY_BLOSSOM,
-        )
-    } else {
-        (
-            format!(
-                " : (Alt+T Term, Alt+L LSP) [{:?}]",
-                state.editor.current_theme
-            ),
-            NIGHT_GARDEN,
-            p.text_secondary,
-        )
-    };
-    queue!(
-        out,
-        MoveTo(0, cmd_row as u16),
-        SetBackgroundColor(p_bg),
-        Print(" ".repeat(cols)),
-        MoveTo(0, cmd_row as u16),
-        SetForegroundColor(p_fg),
-        Print(clip(&prompt, cols)),
-        ResetColor
-    )?;
-
-    if !state.palette.is_active {
-        let cur_r = (body_top
+    // ── Cursor ────────────────────────────────────────────────
+    if !state.palette.is_active && !state.file_tree.is_visible && editor_w > 0 {
+        let cursor_row = main_y
             + 1
             + state
                 .editor
                 .cursor
                 .row
-                .saturating_sub(state.editor.row_offset))
-        .min(body_top + body_h.saturating_sub(2)) as u16;
-        let cur_c = (7 + state
+                .saturating_sub(state.editor.row_offset) as u16;
+        let visual = state
             .editor
             .visual_cursor_col()
-            .saturating_sub(state.editor.col_offset))
-        .min(ed_w.saturating_sub(2)) as u16;
-        queue!(out, MoveTo(cur_c, cur_r), SetForegroundColor(p.cursor), Show)?;
+            .saturating_sub(state.editor.col_offset);
+        let cursor_col = editor_x + 6 + visual as u16;
+        if cursor_row < main_y + main_h - 1 {
+            screen::show_cursor(out, cursor_col.min(w.saturating_sub(1)), cursor_row)?;
+        }
     }
 
-    out.flush()?;
+    screen::end_frame(out)?;
     Ok(())
 }
 
+// ==========================================
+// MAIN
+// ==========================================
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _terminal_guard = TerminalGuard::init()?;
+    let _guard = TerminalGuard::init()?;
     let tracer = KernelTracer::init();
-    tracer.log_event("ELIDE session started without ratatui.");
+    tracer.log_event("ELIDE session start");
 
-    let mut out = stdout();
     let mut state = AppState::new();
     let (diag_tx, mut diag_rx) = mpsc::unbounded_channel::<(String, Vec<Diagnostic>)>();
 
+    let mut out = stdout();
+    let mut size = terminal::size()?;
+
     loop {
-        draw_frame(&mut out, &mut state)?;
         while let Ok((uri, diags)) = diag_rx.try_recv() {
+            if uri == "__lsp_error__" {
+                if let Some(d) = diags.first() {
+                    state
+                        .command_history
+                        .push((format!("LSP: {}", d.message), false));
+                }
+                continue;
+            }
             if diags.is_empty() {
                 state.current_diagnostics.remove(&uri);
             } else {
                 state.current_diagnostics.insert(uri, diags);
             }
         }
-        match poll_event(Duration::from_millis(16))? {
-            InputEvent::Key(key) => {
-                if !state.handle_key_input(key, &diag_tx).await {
-                    tracer.log_event("Exit requested via key handler.");
+
+        render(&mut out, &mut state, size)?;
+
+        match process::poll_event(Duration::from_millis(16)) {
+            Ok(InputEvent::Key(k)) => {
+                if !state.handle_key_input(k, &diag_tx).await {
+                    tracer.log_event("exit via key");
                     break;
                 }
             }
-            InputEvent::Paste(text) => state.handle_paste_input(&text),
-            InputEvent::ScrollUp => state.scroll(-3),
-            InputEvent::ScrollDown => state.scroll(3),
-            InputEvent::Resize | InputEvent::Tick => {}
+            Ok(InputEvent::Paste(text)) => {
+                state.handle_paste_input(&text);
+            }
+            Ok(InputEvent::ScrollUp) => state.editor.move_cursor(-3, 0),
+            Ok(InputEvent::ScrollDown) => state.editor.move_cursor(3, 0),
+            Ok(InputEvent::Resize) | Ok(InputEvent::Tick) => {
+                if let Ok(s) = terminal::size() {
+                    size = s;
+                }
+            }
+            Err(e) => {
+                tracer.log_event(&format!("poll: {}", e));
+                continue;
+            }
         }
         if state.should_exit {
-            tracer.log_event("Exit requested via state flag.");
+            tracer.log_event("exit via flag");
             break;
         }
     }
 
-    let _ = queue!(out, Show, ResetColor);
-    let _ = out.flush();
     Ok(())
 }

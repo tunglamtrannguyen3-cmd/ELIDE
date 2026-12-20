@@ -1,3 +1,6 @@
+Here's the full rewritten README — poem moved down next to the Visual Identity section (where it belongs), and the Features/Usage/Commands sections updated to match what actually exists now.
+
+```markdown
 # 🌸 ELIDE v3.0.0-lite
 
 ### Easier Life @ IDE
@@ -20,15 +23,122 @@ Experimental AI and Git integrations have been removed to reduce complexity and 
 
 ## ✨ Features
 
-- **Terminal User Interface:** A focused development environment directly in your terminal.
-- **Hakugyokurou Theme:** A custom dark palette inspired by Touhou Project's Hakugyokurou.
-- **File Explorer:** Navigate and manage project files.
-- **Buffer Management:** Switch between open files while maintaining their editing state.
-- **Crash Recovery:** Recover cached unsaved buffer contents.
-- **Integrated Terminal:** Execute commands without leaving the editor.
-- **LSP Integration:** Language-server support for development assistance.
-- **Clipboard Support:** Copy terminal output and LSP information.
-- **Syntax Highlighting:** Improved readability when working with source code.
+- **Terminal User Interface:** A focused development environment directly in your terminal, rendered with raw crossterm — no TUI framework.
+- **Hakugyokurou Theme:** A custom dark palette inspired by Touhou Project's Hakugyokurou, with full syntax highlighting across the editor.
+- **File Explorer:** Navigate and expand project directories with `Alt+E`.
+- **Buffer Management:** Switch between open files while maintaining their editing state. Leaving a file auto-saves it.
+- **Crash Recovery:** Unsaved buffers are snapshotted to a recovery cache on every keystroke and restored on next open.
+- **Integrated Terminal:** Run shell commands (`sh <cmd>`) or interactive commands (`acel <cmd>`) without leaving the editor.
+- **LSP Integration:** Language-server support with live diagnostics, color-coded by severity.
+- **Clipboard Support:** System clipboard via arboard, with an OSC 52 fallback for headless / SSH terminals.
+- **Syntax Highlighting:** Token-level coloring for Rust, Ada, Python, Go, Lua, Ruby, Kotlin, Scala, bash, and C-family languages.
+- **Function Finder:** `:funcs` lists functions in the current buffer, using language-aware detection.
+- **Line-Range Editing:** `copy a-b`, `cut a-b`, `del a-b`, `paste a-b` — operate on any line range.
+- **Preserves File Metadata:** Per-buffer line endings (CRLF / LF) and trailing-newline presence are preserved on save.
+
+## 📦 Installation
+
+Clone the repository:
+
+```bash
+git clone https://github.com/tunglamtrannguyen3-cmd/ELIDE.git
+cd ELIDE
+```
+
+Build the project:
+
+```bash
+cargo build --release
+```
+
+Run ELIDE:
+
+```bash
+cargo run --release
+```
+
+*Additional dependencies and installation instructions may vary depending on your platform.*
+
+## ⌨️ Keyboard Shortcuts
+
+| Key | Action |
+|---|---|
+| `Alt+T` | Toggle the command palette / terminal |
+| `Alt+E` | Toggle the file tree |
+| `Alt+L` | Toggle the LSP diagnostics pane |
+| `Esc` | Close the active overlay (palette, tree, etc.) |
+
+**In the editor:** arrow keys move the cursor, `Tab` inserts 4 spaces, `Enter` inserts a newline, `Backspace` and `Delete` work as expected.
+
+**In the palette:** `Enter` runs the typed command, `Backspace` edits the input, `Esc` closes the palette.
+
+**In the file tree:** `Up` / `Down` move the selection, `Enter` opens a file or expands/collapses a directory.
+
+## 💻 Commands
+
+Press `Alt+T` to open the palette, then type a command.
+
+### File & Buffer
+
+| Command | Effect |
+|---|---|
+| `new <file>` | Create or open a file |
+| `code <file>` / `switch <file>` | Open a file |
+| `tree` / `:tree` / `workspace` | Toggle the file tree |
+| `:w` / `save` / `-s [file]` | Save the current buffer |
+| `wa` / `:wa` / `-sa` | Save all dirty buffers |
+| `:q!` / `q!` / `-l` | Quit without saving (clears recovery) |
+
+### Clipboard & Range Editing
+
+| Command | Effect |
+|---|---|
+| `copy` | Copy the whole buffer to the clipboard |
+| `copy a-b` | Copy lines a–b to the clipboard |
+| `cut a-b` / `cut all` | Cut lines a–b (or all) to the clipboard |
+| `del a-b` / `del all` | Delete lines a–b (or all) |
+| `paste` | Paste the clipboard at the cursor |
+| `paste a-b` | Replace lines a–b with the clipboard |
+| `paste a-b <code>` | Replace lines a–b with `<code>` |
+| `copy term` / `copy log` | Copy terminal history |
+| `copy lsp` | Copy active LSP diagnostics |
+
+### Search & Navigation
+
+| Command | Effect |
+|---|---|
+| `search <term>` / `/ <term>` | Find the next occurrence in the buffer |
+| `:funcs` | List functions in the current buffer |
+
+### Shell & LSP
+
+| Command | Effect |
+|---|---|
+| `sh <cmd>` / `!# <cmd>` | Run a shell command (output captured) |
+| `acel <cmd>` / `/! <cmd>` | Run an interactive command (suspends the TUI) |
+| `lsp <cmd>` | Start an LSP server (e.g. `lsp rust-analyzer`) |
+
+### Misc
+
+| Command | Effect |
+|---|---|
+| `-i` / `info` | Show buffer info |
+| `-h` / `help` / `?` | Show the command reference |
+| `-bro!` / `bro` | Recovery station — game & self-care recommendations |
+| `--im-*` | Easter egg responses |
+| `theme <name>` | Switch theme |
+
+## 🦀 Technology
+
+ELIDE is built primarily with Rust.
+
+Its architecture emphasizes:
+
+- **Memory safety.**
+- **Maintainable code.**
+- **Lightweight operation** — raw crossterm rendering, no TUI framework.
+- **Clear separation of responsibilities.**
+- **Reliable buffer and application state management.**
 
 ## 🎨 Hakugyokurou Visual Identity
 
@@ -48,6 +158,7 @@ Inspired by the Netherworld residence of Yuyuko Saigyouji, ELIDE's signature the
 A world where cherry blossoms never cease to fall, and the night never truly ends.
 
 ## 🌸 The Saigyouji
+
 ### Beneath the Eternal Blossoms
 
 *An elegy for Hakugyokurou.*
@@ -80,41 +191,6 @@ A world where cherry blossoms never cease to fall, and the night never truly end
 
 *— Beneath the Eternal Blossoms*
 
-## 🦀 Technology
-
-ELIDE is built primarily with Rust.
-
-Its architecture emphasizes:
-
-- Memory safety.
-- Maintainable code.
-- Lightweight operation.
-- Clear separation of responsibilities.
-- Reliable buffer and application state management.
-
-## 📦 Installation
-
-Clone the repository:
-
-```bash
-git clone https://github.com/tunglamtrannguyen3-cmd/ELIDE.git
-cd ELIDE
-```
-
-Build the project:
-
-```bash
-cargo build --release
-```
-
-Run ELIDE:
-
-```bash
-cargo run --release
-```
-
-*Additional dependencies and installation instructions may vary depending on your platform.*
-
 ## 🛠️ Project Philosophy
 
 > Stability over complexity. Reliability over unnecessary features.
@@ -144,7 +220,7 @@ See the repository's license file for the applicable licensing terms.
 
 - The Rust community and ecosystem.
 - ZUN and the Touhou Project for the inspiration behind Hakugyokurou and Yuyuko Saigyouji.
-- Everyone who has contributed to ELIDE's development.
+
 
 ---
 
@@ -155,3 +231,4 @@ See the repository's license file for the applicable licensing terms.
   <br>
   <sub>Among the falling cherry blossoms, development continues.</sub>
 </p>
+```

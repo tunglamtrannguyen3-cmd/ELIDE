@@ -83,9 +83,42 @@ pub async fn run_bash_cmd(cmd_str: &str) -> Result<ProcessResult> {
     })
 }
 
+/// Suspend the TUI: leave alt screen, disable raw mode, mouse and bracketed paste.
+fn suspend_terminal() -> Result<()> {
+    stdout().execute(DisableBracketedPaste)?;
+    stdout().execute(DisableMouseCapture)?;
+    stdout().execute(LeaveAlternateScreen)?;
+    disable_raw_mode()?;
+    Ok(())
+}
+
+/// Resume the TUI: re-enable raw mode and re-enter alt screen.
+fn resume_terminal() -> Result<()> {
+    enable_raw_mode()?;
+    if let Err(e) = stdout().execute(EnterAlternateScreen) {
+        let _ = disable_raw_mode();
+        return Err(e.into());
+    }
+    if let Err(e) = stdout().execute(EnableMouseCapture) {
+        let _ = stdout().execute(LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        return Err(e.into());
+    }
+    if let Err(e) = stdout().execute(EnableBracketedPaste) {
+        let _ = stdout().execute(DisableMouseCapture);
+        let _ = stdout().execute(LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 pub async fn run_interactive_cmd(cmd_str: &str) -> Result<()> {
-    let mut guard = TerminalGuard::init()?;
-    guard.suspend()?;
+    // IMPORTANT: do NOT create a TerminalGuard here.
+    // A local guard's Drop would call suspend() after we restore,
+    // tearing down the terminal that main()'s guard still believes is active.
+    // That was the root cause of "CLI went invincible after acel".
+    suspend_terminal()?;
 
     let (shell, args) = shell_invocation(cmd_str);
 
@@ -104,19 +137,22 @@ pub async fn run_interactive_cmd(cmd_str: &str) -> Result<()> {
     let status = match wait_res {
         Ok(s) => s,
         Err(e) => {
-            let _ = guard.resume();
+            let _ = resume_terminal();
             return Err(e);
         }
     };
 
-    println!("\n\x1b[32m[Process completed with exit status: {}]\x1b[0m", status);
+    println!(
+        "\n\x1b[32m[Process completed with exit status: {}]\x1b[0m",
+        status
+    );
     println!("\x1b[33mPress ENTER to return to ELIDE...\x1b[0m");
 
     let mut pause_buf = String::new();
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
     let _ = stdin.read_line(&mut pause_buf).await;
 
-    guard.resume()?;
+    resume_terminal()?;
 
     if !status.success() {
         return Err(anyhow!(
@@ -157,10 +193,7 @@ impl TerminalGuard {
         if self.suspended {
             return Ok(());
         }
-        stdout().execute(DisableBracketedPaste)?;
-        stdout().execute(DisableMouseCapture)?;
-        stdout().execute(LeaveAlternateScreen)?;
-        disable_raw_mode()?;
+        suspend_terminal()?;
         self.suspended = true;
         Ok(())
     }
@@ -169,22 +202,7 @@ impl TerminalGuard {
         if !self.suspended {
             return Ok(());
         }
-        enable_raw_mode()?;
-        if let Err(e) = stdout().execute(EnterAlternateScreen) {
-            let _ = disable_raw_mode();
-            return Err(e.into());
-        }
-        if let Err(e) = stdout().execute(EnableMouseCapture) {
-            let _ = stdout().execute(LeaveAlternateScreen);
-            let _ = disable_raw_mode();
-            return Err(e.into());
-        }
-        if let Err(e) = stdout().execute(EnableBracketedPaste) {
-            let _ = stdout().execute(DisableMouseCapture);
-            let _ = stdout().execute(LeaveAlternateScreen);
-            let _ = disable_raw_mode();
-            return Err(e.into());
-        }
+        resume_terminal()?;
         self.suspended = false;
         Ok(())
     }
@@ -218,10 +236,6 @@ pub fn is_alt_t(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('t')
 }
 
-pub fn is_alt_l(key: &KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char('l')
-}
-
 pub fn is_esc(key: &KeyEvent) -> bool {
     key.code == KeyCode::Esc
 }
@@ -252,7 +266,8 @@ impl RecoveryCache {
         let key = Self::normalize_key(file_path);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
-        self.cache_dir.join(format!("elide_{:016x}.buf", hasher.finish()))
+        self.cache_dir
+            .join(format!("elide_{:016x}.buf", hasher.finish()))
     }
 
     pub fn write_recovery_cache(&self, file_path: &str, lines: &[String]) -> Result<PathBuf> {
@@ -338,11 +353,6 @@ mod tests {
     fn test_key_helpers() {
         let alt_t_event = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::ALT);
         assert!(is_alt_t(&alt_t_event));
-        assert!(!is_alt_l(&alt_t_event));
-
-        let alt_l_event = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT);
-        assert!(is_alt_l(&alt_l_event));
-        assert!(!is_alt_t(&alt_l_event));
 
         let esc_event = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         assert!(is_esc(&esc_event));
@@ -357,7 +367,11 @@ mod tests {
             .to_string();
         cache.clear_recovery_cache(&test_path);
 
-        let lines = vec!["fn main() {".to_string(), "    println!(\"hi\");".to_string(), "}".to_string()];
+        let lines = vec![
+            "fn main() {".to_string(),
+            "    println!(\"hi\");".to_string(),
+            "}".to_string(),
+        ];
         cache.write_recovery_cache(&test_path, &lines).unwrap();
 
         let loaded = cache.load_recovery_cache(&test_path).unwrap();

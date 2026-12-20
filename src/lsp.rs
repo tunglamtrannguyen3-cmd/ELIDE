@@ -147,7 +147,7 @@ impl LspClient {
 
         self.server_name = lsp_cmd.to_string();
         self.language_id = language_id.to_string();
-        
+
         let active_lang = language_id.to_string();
 
         let stdin = child.stdin.take().expect("Failed to open stdin");
@@ -225,7 +225,7 @@ impl LspClient {
         let target_lang = active_lang.clone();
         let writer_clone = writer.clone();
         let opened_uris_clone = Arc::clone(&self.opened_uris);
-        
+
         tokio::spawn(async move {
             let walker = ignore::WalkBuilder::new(&workspace_path)
                 .hidden(true)
@@ -267,48 +267,67 @@ impl LspClient {
         });
 
         // --- STEP 4: Start background diagnostic listener ---
+        // NOTE: previously this used `while let Ok(...)` which silently exited on
+        // stream error, leaving the LSP pane stale with no indication of failure.
+        // Now we surface errors via a `__lsp_error__` sentinel diagnostic.
         tokio::spawn(async move {
-            while let Ok(body) = read_lsp_message(&mut reader).await {
-                if let Ok(json) = serde_json::from_slice::<Value>(&body) {
-                    if json.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics") {
-                        if let Some(uri_str) = json.pointer("/params/uri").and_then(|u| u.as_str()) {
-                            let file_path = match url::Url::parse(uri_str) {
-                                Ok(url) => url.to_file_path().unwrap_or_else(|_| std::path::PathBuf::from(uri_str)),
-                                Err(_) => std::path::PathBuf::from(uri_str.strip_prefix("file://").unwrap_or(uri_str)),
-                            };
-                            
-                            let path_lossy = file_path.to_string_lossy();
-                            if get_language_id(&path_lossy) != active_lang {
-                                continue;
-                            }
+            loop {
+                match read_lsp_message(&mut reader).await {
+                    Ok(body) => {
+                        if let Ok(json) = serde_json::from_slice::<Value>(&body) {
+                            if json.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics") {
+                                if let Some(uri_str) = json.pointer("/params/uri").and_then(|u| u.as_str()) {
+                                    let file_path = match url::Url::parse(uri_str) {
+                                        Ok(url) => url.to_file_path().unwrap_or_else(|_| std::path::PathBuf::from(uri_str)),
+                                        Err(_) => std::path::PathBuf::from(uri_str.strip_prefix("file://").unwrap_or(uri_str)),
+                                    };
 
-                            let file_uri = uri_str.to_string();
-
-                            if let Some(diags_array) = json.pointer("/params/diagnostics").and_then(|d| d.as_array()) {
-                                let parsed_diags: Vec<Diagnostic> = diags_array.iter().map(|d| {
-                                    let line = d.pointer("/range/start/line")
-                                        .and_then(|l| l.as_u64())
-                                        .unwrap_or(0) as usize + 1;
-                                    
-                                    let message = d.get("message")
-                                        .and_then(|m| m.as_str())
-                                        .unwrap_or("Unknown error")
-                                        .to_string();
-                                        
-                                    let severity = d.get("severity")
-                                        .and_then(|s| s.as_u64())
-                                        .map(|n| n as u8);
-                                        
-                                    Diagnostic { 
-                                        line, 
-                                        message, 
-                                        severity 
+                                    let path_lossy = file_path.to_string_lossy();
+                                    if get_language_id(&path_lossy) != active_lang {
+                                        continue;
                                     }
-                                }).collect();
 
-                                let _ = diag_tx.send((file_uri, parsed_diags));
+                                    let file_uri = uri_str.to_string();
+
+                                    if let Some(diags_array) = json.pointer("/params/diagnostics").and_then(|d| d.as_array()) {
+                                        let parsed_diags: Vec<Diagnostic> = diags_array.iter().map(|d| {
+                                            let line = d.pointer("/range/start/line")
+                                                .and_then(|l| l.as_u64())
+                                                .unwrap_or(0) as usize + 1;
+
+                                            let message = d.get("message")
+                                                .and_then(|m| m.as_str())
+                                                .unwrap_or("Unknown error")
+                                                .to_string();
+
+                                            let severity = d.get("severity")
+                                                .and_then(|s| s.as_u64())
+                                                .map(|n| n as u8);
+
+                                            Diagnostic {
+                                                line,
+                                                message,
+                                                severity
+                                            }
+                                        }).collect();
+
+                                        let _ = diag_tx.send((file_uri, parsed_diags));
+                                    }
+                                }
                             }
                         }
+                    }
+                    Err(e) => {
+                        // Surface stream failure to the UI so it isn't invisible.
+                        let _ = diag_tx.send((
+                            "__lsp_error__".to_string(),
+                            vec![Diagnostic {
+                                line: 0,
+                                message: format!("LSP stream ended: {}", e),
+                                severity: Some(1),
+                            }],
+                        ));
+                        break;
                     }
                 }
             }
@@ -372,7 +391,7 @@ impl LspClient {
         if let Some(writer) = &self.writer {
             writer.send(did_change_req)?;
         }
-        
+
         Ok(())
     }
 }
@@ -436,12 +455,12 @@ async fn read_lsp_message<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> Result<
         if reader.read_line(&mut header_line).await? == 0 {
             return Err(anyhow!("LSP stream closed prematurely"));
         }
-        
+
         let header_line = header_line.trim();
         if header_line.is_empty() {
             break;
         }
-        
+
         if header_line.to_lowercase().starts_with("content-length:") {
             if let Some(len_str) = header_line.split(':').nth(1) {
                 len = len_str.trim().parse::<usize>()?;
@@ -455,7 +474,7 @@ async fn read_lsp_message<R: AsyncBufReadExt + Unpin>(reader: &mut R) -> Result<
 
     let mut body = vec![0; len];
     reader.read_exact(&mut body).await?;
-    
+
     Ok(body)
 }
 
@@ -473,7 +492,7 @@ pub fn get_language_id(filename: &str) -> &'static str {
         .and_then(|n| n.to_str())
         .unwrap_or(filename)
         .to_lowercase();
-    
+
     if file_name.ends_with("dockerfile") || file_name.starts_with("dockerfile.") {
         return "dockerfile";
     }
@@ -504,7 +523,7 @@ pub fn get_language_id(filename: &str) -> &'static str {
         "hlsl" | "fx" | "hlsli" => "hlsl",
         "wgsl" => "wgsl",
         "shader" => "unity-shader",
-        "brres" | "gsh" => "graphics-resource", 
+        "brres" | "gsh" => "graphics-resource",
         "java" => "java",
         "kt" | "kts" => "kotlin",
         "scala" | "sc" => "scala",
