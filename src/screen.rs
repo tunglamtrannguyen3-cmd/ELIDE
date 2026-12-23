@@ -78,3 +78,26 @@ pub fn draw_box<W: Write>(
     }
     Ok(())
 }
+pub fn fill<W: Write>(
+    out: &mut W,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    bg: Color,
+) -> io::Result<()> {
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let spaces = " ".repeat(w as usize);
+    for row in 0..h {
+        queue!(
+            out,
+            MoveTo(x, y + row),
+            SetBackgroundColor(bg),
+            Print(&spaces),
+            ResetColor
+        )?;
+    }
+    Ok(())
+}

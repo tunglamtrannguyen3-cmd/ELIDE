@@ -22,24 +22,27 @@ pub enum PaletteAction {
     SetLsp(String),
     Acel(String),
     Copy(Option<String>),
-    Cut(String),                 // "a-b" or "all"
-    Delete(String),              // "a-b" or "all"
+    Cut(String),
+    Delete(String),
     CopyTerm,
     CopyLsp,
     Paste,
     PasteReplace {
         start_line: usize,
         end_line: usize,
-        replacement: Option<String>,   // None = clipboard, Some = literal code
+        replacement: Option<String>,
     },
     Search(String),
     Theme(String),
     Tree,
+    Goto(usize),
 }
 
 pub struct Palette {
     pub input_buffer: String,
     pub is_active: bool,
+    pub history: Vec<String>,
+    pub history_idx: Option<usize>,
 }
 
 impl Default for Palette {
@@ -53,7 +56,59 @@ impl Palette {
         Self {
             input_buffer: String::new(),
             is_active: false,
+            history: Vec::new(),
+            history_idx: None,
         }
+    }
+
+    /// Record a command in history. Skips consecutive duplicates.
+    pub fn push_history(&mut self, cmd: String) {
+        let cmd = cmd.trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        if self.history.last().map(|s| s == &cmd).unwrap_or(false) {
+            return;
+        }
+        self.history.push(cmd);
+        if self.history.len() > 200 {
+            self.history.remove(0);
+        }
+        self.history_idx = None;
+    }
+
+    pub fn history_prev(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        let new_idx = match self.history_idx {
+            None => self.history.len() - 1,
+            Some(0) => return false,
+            Some(i) => i - 1,
+        };
+        self.history_idx = Some(new_idx);
+        self.input_buffer = self.history[new_idx].clone();
+        true
+    }
+
+    pub fn history_next(&mut self) -> bool {
+        match self.history_idx {
+            None => false,
+            Some(i) => {
+                if i + 1 >= self.history.len() {
+                    self.history_idx = None;
+                    self.input_buffer.clear();
+                    return true;
+                }
+                self.history_idx = Some(i + 1);
+                self.input_buffer = self.history[i + 1].clone();
+                true
+            }
+        }
+    }
+
+    pub fn reset_history_nav(&mut self) {
+        self.history_idx = None;
     }
 
     fn extract_arg(cmd: &str, prefix: &str) -> String {
@@ -64,9 +119,6 @@ impl Palette {
             .to_string()
     }
 
-    /// Loose 1-based range parse. Returns Some((start, end)) for "5" or
-    /// "5-10". Returns None for anything else. Does NOT validate against
-    /// buffer bounds — that happens in execute_action.
     fn try_parse_range(token: &str) -> Option<(usize, usize)> {
         let token = token.trim();
         if token.is_empty() {
@@ -92,11 +144,26 @@ impl Palette {
             return PaletteAction::Empty;
         }
 
-        // ── New paste syntax ───────────────────────────────────────────
-        //   paste a-b           → replace lines a-b with clipboard
-        //   paste a-b <code>    → replace lines a-b with <code> (angle
-        //                         brackets are quote delimiters)
-        //   paste a-b code      → replace lines a-b with "code"
+        // :42 → goto line 42
+        if let Some(n_str) = trimmed.strip_prefix(':') {
+            if let Ok(n) = n_str.trim().parse::<usize>() {
+                if n > 0 {
+                    return PaletteAction::Goto(n);
+                }
+            }
+        }
+        // goto 42 / g 42
+        if let Some(arg) = trimmed
+            .strip_prefix("goto ")
+            .or_else(|| trimmed.strip_prefix("g "))
+        {
+            if let Ok(n) = arg.trim().parse::<usize>() {
+                if n > 0 {
+                    return PaletteAction::Goto(n);
+                }
+            }
+        }
+
         if let Some(rest) = trimmed.strip_prefix("paste ") {
             let rest = rest.trim_start();
             let (range_token, code_part) = match rest.find(char::is_whitespace) {
@@ -104,7 +171,6 @@ impl Palette {
                 None => (rest, ""),
             };
             if let Some((s, e)) = Self::try_parse_range(range_token) {
-                // Strip outer <...> if present
                 let code_part = if code_part.len() >= 2
                     && code_part.starts_with('<')
                     && code_part.ends_with('>')
@@ -123,7 +189,6 @@ impl Palette {
                     },
                 };
             }
-            // Not a valid range → fall through (UnknownCommand)
         }
 
         match trimmed {
@@ -141,6 +206,10 @@ impl Palette {
             "cut" | ":cut" => return PaletteAction::Cut(String::new()),
             "del" | ":del" => return PaletteAction::Delete(String::new()),
             "tree" | "workspace" | ":tree" | ":files" => return PaletteAction::Tree,
+            // Bare colorscheme / theme → list available
+            "colorscheme" | ":colorscheme" | "theme" | ":theme" => {
+                return PaletteAction::Theme(String::new())
+            }
             _ => {}
         }
 
@@ -156,10 +225,14 @@ impl Palette {
         {
             PaletteAction::Search(arg.trim().trim_matches('"').trim_matches('\'').to_string())
         } else if let Some(arg) = trimmed
-            .strip_prefix("theme:")
-            .or_else(|| trimmed.strip_prefix("colorscheme:"))
-            .or_else(|| trimmed.strip_prefix("theme "))
+            .strip_prefix("colorscheme:")
+            .or_else(|| trimmed.strip_prefix(":colorscheme:"))
+            .or_else(|| trimmed.strip_prefix(":colorscheme "))
             .or_else(|| trimmed.strip_prefix("colorscheme "))
+            .or_else(|| trimmed.strip_prefix("theme:"))
+            .or_else(|| trimmed.strip_prefix(":theme:"))
+            .or_else(|| trimmed.strip_prefix(":theme "))
+            .or_else(|| trimmed.strip_prefix("theme "))
         {
             PaletteAction::Theme(arg.trim().trim_matches('"').trim_matches('\'').to_string())
         } else if let Some(stripped) = trimmed
@@ -249,8 +322,6 @@ impl Palette {
         Ok((start - 1, end - 1))
     }
 
-    /// Shared delete implementation for both `cut` (after copying) and `del`.
-    /// Drains the range (or clears everything for "all"), clamps the cursor.
     fn delete_range(editor: &mut Editor, start_line: usize, end_line: usize) -> Result<usize, String> {
         let max_lines = editor.lines.len();
         if start_line == 0
@@ -274,7 +345,6 @@ impl Palette {
             editor.lines.push(String::new());
         }
 
-        // Cursor adjustment
         if editor.cursor.row > end_idx {
             editor.cursor.row -= removed;
         } else if editor.cursor.row >= start_idx {
@@ -300,6 +370,32 @@ impl Palette {
         self.input_buffer.clear();
 
         match action {
+            PaletteAction::Goto(line) => {
+                if line == 0 {
+                    return ("Error: Line numbers start at 1.".to_string(), false);
+                }
+                if line > editor.lines.len() {
+                    return (
+                        format!(
+                            "Error: Line {} does not exist (buffer has {} lines).",
+                            line,
+                            editor.lines.len()
+                        ),
+                        false,
+                    );
+                }
+                editor.cursor.row = line - 1;
+                editor.cursor.col = 0;
+                let preview: String = editor.lines[line - 1].chars().take(40).collect();
+                (
+                    format!(
+                        "Line {}: {}",
+                        line,
+                        if preview.is_empty() { "(empty)" } else { &preview }
+                    ),
+                    true,
+                )
+            }
             PaletteAction::Save(path_opt) => {
                 if let Some(path) = path_opt {
                     if !path.is_empty() {
@@ -344,14 +440,27 @@ impl Palette {
             PaletteAction::Theme(theme_name) => {
                 if theme_name.is_empty() {
                     (
-                        "Error: Specify a theme name (e.g. theme hakugyokurou)."
-                            .to_string(),
-                        false,
+                        format!(
+                            "Available colorschemes: {}",
+                            Theme::all_names().join(", ")
+                        ),
+                        true,
                     )
                 } else {
-                    let new_theme = Theme::from_input(&theme_name);
-                    editor.current_theme = new_theme;
-                    (format!("Theme updated to '{:?}'!", new_theme), true)
+                    match Theme::from_input(&theme_name) {
+                        Some(t) => {
+                            editor.current_theme = t;
+                            (format!("🎨 Colorscheme → {}", t.name()), true)
+                        }
+                        None => (
+                            format!(
+                                "Unknown colorscheme '{}'. Available: {}",
+                                theme_name,
+                                Theme::all_names().join(", ")
+                            ),
+                            false,
+                        ),
+                    }
                 }
             }
             PaletteAction::Copy(range_opt) => {
@@ -382,7 +491,6 @@ impl Palette {
                     );
                 }
 
-                // cut all
                 if range_str == "all" {
                     let grabbed = editor.lines.join("\n");
                     *clipboard = grabbed.clone();
@@ -396,11 +504,11 @@ impl Palette {
                     return (format!("Cut all {} line(s) to clipboard.", removed), true);
                 }
 
-                // cut a-b
-                let (start_idx, end_idx) = match Self::parse_line_range(&range_str, editor.lines.len()) {
-                    Ok((s, e)) => (s, e),
-                    Err(err_msg) => return (err_msg, false),
-                };
+                let (start_idx, end_idx) =
+                    match Self::parse_line_range(&range_str, editor.lines.len()) {
+                        Ok((s, e)) => (s, e),
+                        Err(err_msg) => return (err_msg, false),
+                    };
 
                 let grabbed = editor.lines[start_idx..=end_idx].join("\n");
                 *clipboard = grabbed.clone();
@@ -427,7 +535,6 @@ impl Palette {
                     );
                 }
 
-                // del all
                 if range_str == "all" {
                     let removed = editor.lines.len();
                     editor.lines.clear();
@@ -438,11 +545,11 @@ impl Palette {
                     return (format!("Deleted all {} line(s).", removed), true);
                 }
 
-                // del a-b
-                let (start_idx, end_idx) = match Self::parse_line_range(&range_str, editor.lines.len()) {
-                    Ok((s, e)) => (s, e),
-                    Err(err_msg) => return (err_msg, false),
-                };
+                let (start_idx, end_idx) =
+                    match Self::parse_line_range(&range_str, editor.lines.len()) {
+                        Ok((s, e)) => (s, e),
+                        Err(err_msg) => return (err_msg, false),
+                    };
 
                 match Self::delete_range(editor, start_idx + 1, end_idx + 1) {
                     Ok(removed) => (
@@ -462,7 +569,6 @@ impl Palette {
                     text if !text.is_empty() => text,
                     _ => clipboard.clone(),
                 };
-                // Normalize CRLF → LF so pasted Windows text doesn't inject \r
                 let clip_text = clip_text.replace("\r\n", "\n");
 
                 if clip_text.is_empty() {
@@ -530,7 +636,6 @@ impl Palette {
                     );
                 }
 
-                // Resolve content: Some(code) → literal, None → clipboard
                 let content = match replacement {
                     Some(code) => code,
                     None => {
@@ -556,7 +661,6 @@ impl Palette {
 
                 editor.lines.splice(start_idx..=end_idx, new_lines);
 
-                // Cursor adjustment
                 if editor.cursor.row > end_idx {
                     let net = added as isize - removed as isize;
                     editor.cursor.row = (editor.cursor.row as isize + net).max(0) as usize;
@@ -599,12 +703,18 @@ impl Palette {
                  - Alt+T                        : Toggle command/terminal palette\n\
                  - Alt+E                        : Toggle file tree\n\
                  - Alt+L                        : Toggle LSP diagnostics pane\n\
+                 - Ctrl+S                       : Save current buffer\n\
+                 - Ctrl+P                       : Quick file switcher (fuzzy)\n\
+                 - Ctrl+Z / Ctrl+Y              : Undo / redo\n\
+                 - Up / Down (in palette)       : Browse command history\n\
+                 - :42 / goto 42 / g 42         : Jump to line\n\
                  - new <file> / code <file>     : Create or open a file\n\
                  - :w / save / -s [file]        : Save current buffer\n\
                  - wa / :wa / -sa               : Save all dirty buffers\n\
                  - :q! / q! / -l                : Quit without saving\n\
                  - tree / :tree / workspace     : Toggle file tree\n\
-                 - theme <name>                 : Switch theme\n\
+                 - colorscheme <name>           : Switch colorscheme (alias: theme <name>)\n\
+                 - colorscheme                  : List available colorschemes\n\
                  - search <term> / / <term>     : Search in buffer\n\
                  - :funcs                       : List functions in buffer\n\
                  - copy [a-b]                   : Copy buffer or range to clipboard\n\
@@ -622,7 +732,6 @@ impl Palette {
                 true,
             ),
             PaletteAction::Funcs => {
-                // Local language-aware filter. Self-contained.
                 fn is_func_line(lang: &str, trimmed: &str) -> bool {
                     if trimmed.is_empty()
                         || trimmed.starts_with("//")
@@ -659,13 +768,23 @@ impl Palette {
                                 || t.starts_with("with procedure ")
                                 || t.starts_with("with function ")
                         }
-                        "python" => trimmed.starts_with("def ") || trimmed.starts_with("async def "),
+                        "python" => {
+                            trimmed.starts_with("def ") || trimmed.starts_with("async def ")
+                        }
                         "go" => trimmed.starts_with("func "),
-                        "lua" => trimmed.starts_with("function ") || trimmed.starts_with("local function "),
+                        "lua" => {
+                            trimmed.starts_with("function ")
+                                || trimmed.starts_with("local function ")
+                        }
                         "ruby" => trimmed.starts_with("def "),
-                        "kotlin" | "scala" => trimmed.starts_with("fun ") || trimmed.starts_with("def "),
-                        "bash" => trimmed.starts_with("function ") || trimmed.ends_with("() {"),
-                        "c" | "cpp" | "csharp" | "java" | "javascript" | "typescript" | "swift" | "zig" => {
+                        "kotlin" | "scala" => {
+                            trimmed.starts_with("fun ") || trimmed.starts_with("def ")
+                        }
+                        "bash" => {
+                            trimmed.starts_with("function ") || trimmed.ends_with("() {")
+                        }
+                        "c" | "cpp" | "csharp" | "java" | "javascript" | "typescript"
+                        | "swift" | "zig" => {
                             let has_paren = trimmed.contains('(');
                             let ends_brace = trimmed.ends_with('{');
                             let is_control = trimmed.starts_with("if ")
@@ -838,7 +957,10 @@ impl Palette {
             | PaletteAction::Tree => ("Handled".to_string(), true),
             PaletteAction::SetLsp(cmd) => {
                 if cmd.is_empty() {
-                    ("Specify an LSP command (e.g. lsp rust-analyzer).".to_string(), false)
+                    (
+                        "Specify an LSP command (e.g. lsp rust-analyzer).".to_string(),
+                        false,
+                    )
                 } else {
                     (format!("Starting LSP: {}", cmd), true)
                 }
@@ -857,8 +979,8 @@ impl Palette {
                     }
                 }
             }
-            PaletteAction::UnknownCommand(cmd) => (format!("Unknown command: {}", cmd), false),
-            PaletteAction::Empty => ("Empty command.".to_string(), true),
+            PaletteAction::UnknownCommand(cmd) => (format!("tf is {}", cmd), false),
+            PaletteAction::Empty => ("Type something.".to_string(), true),
         }
     }
 }

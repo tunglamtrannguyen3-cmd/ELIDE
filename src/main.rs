@@ -24,6 +24,7 @@ use process::{InputEvent, KernelTracer, TerminalGuard};
 use std::{
     collections::HashMap,
     io::{stdout, Write},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -147,6 +148,77 @@ fn file_icon_color(name: &str, is_dir: bool, p: &ThemePalette) -> Color {
 }
 
 // ==========================================
+// FILE FINDER HELPERS
+// ==========================================
+
+fn collect_workspace_files(root: &Path, max: usize) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+
+    fn visit(dir: &Path, files: &mut Vec<PathBuf>, max: usize) {
+        if files.len() >= max {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            if files.len() >= max {
+                return;
+            }
+            let p = entry.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with('.')
+                || name == "target"
+                || name == "node_modules"
+                || name == "build"
+                || name == "dist"
+                || name.ends_with(".log")
+                || name.ends_with('~')
+            {
+                continue;
+            }
+            if p.is_dir() {
+                visit(&p, files, max);
+            } else if p.is_file() {
+                files.push(p);
+            }
+        }
+    }
+
+    visit(root, &mut files, max);
+    files
+}
+
+fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let q = query.to_lowercase();
+    let t = text.to_lowercase();
+
+    let basename = t.rsplit('/').next().unwrap_or(&t);
+    if basename.contains(&q) {
+        return Some(1000);
+    }
+    if t.contains(&q) {
+        return Some(500);
+    }
+
+    let qc: Vec<char> = q.chars().collect();
+    let mut qi = 0;
+    for c in t.chars() {
+        if qi < qc.len() && c == qc[qi] {
+            qi += 1;
+        }
+    }
+    if qi == qc.len() {
+        Some(100)
+    } else {
+        None
+    }
+}
+
+// ==========================================
 // STATE
 // ==========================================
 
@@ -173,6 +245,10 @@ struct AppState {
     file_tree: FileTree,
     current_theme: Theme,
     recovery: process::RecoveryCache,
+    show_file_finder: bool,
+    file_finder_query: String,
+    file_finder_selected: usize,
+    file_finder_candidates: Vec<PathBuf>,
 }
 
 impl AppState {
@@ -193,6 +269,10 @@ impl AppState {
             file_tree: FileTree::new(cwd),
             current_theme: Theme::default(),
             recovery: process::RecoveryCache::new(),
+            show_file_finder: false,
+            file_finder_query: String::new(),
+            file_finder_selected: 0,
+            file_finder_candidates: Vec::new(),
         }
     }
 
@@ -202,8 +282,28 @@ impl AppState {
             .unwrap_or_else(|_| p.to_string())
     }
 
-    /// Push current editor state into memory cache (no disk write).
-    /// Used by save_all_buffers and Quit (discard path).
+    fn get_filtered_files(&self) -> Vec<&PathBuf> {
+        if self.file_finder_query.is_empty() {
+            let mut all: Vec<&PathBuf> = self.file_finder_candidates.iter().collect();
+            all.sort();
+            return all;
+        }
+        let mut scored: Vec<(i32, &PathBuf)> = self
+            .file_finder_candidates
+            .iter()
+            .filter_map(|p| {
+                let display = p
+                    .strip_prefix(&self.file_tree.root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .to_string();
+                fuzzy_score(&self.file_finder_query, &display).map(|s| (s, p))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        scored.into_iter().map(|(_, p)| p).collect()
+    }
+
     fn cache_current_buffer(&mut self) {
         if let Some(ref f) = self.editor.filename {
             let key = Self::normalize_path(f);
@@ -219,10 +319,6 @@ impl AppState {
         }
     }
 
-    /// Auto-save the current buffer to disk if dirty, then cache it.
-    /// Called when leaving the current file (switching files, `new`, etc.).
-    /// On successful save → clears the recovery snapshot.
-    /// On failed save → keeps buffer dirty + recovery intact as a safety net.
     fn leave_current_buffer(&mut self) {
         let Some(f) = self.editor.filename.clone() else {
             return;
@@ -259,8 +355,6 @@ impl AppState {
         );
     }
 
-    /// Propagate buffer changes to LSP + recovery cache. Call this after any
-    /// path that mutates `editor.lines` (typed edits, palette commands, paste).
     fn sync_editor_after_change(&mut self) {
         if let Some(ref f) = self.editor.filename {
             self.doc_version += 1;
@@ -275,7 +369,6 @@ impl AppState {
     fn open_buffered_file(&mut self, path_str: &str) -> Result<()> {
         let canonical = Self::normalize_path(path_str);
 
-        // Don't auto-save if we're just re-opening the same file
         let same_as_current = match self.editor.filename.as_deref() {
             Some(f) => Self::normalize_path(f) == canonical,
             None => false,
@@ -284,7 +377,6 @@ impl AppState {
             self.leave_current_buffer();
         }
 
-        // 1. In-memory cache
         if let Some(buf) = self.buffer_cache.get(&canonical).cloned() {
             self.editor.lines = buf.lines;
             self.editor.filename = Some(canonical.clone());
@@ -300,9 +392,7 @@ impl AppState {
             return Ok(());
         }
 
-        // 2. Crash recovery cache
         if let Some(lines) = self.recovery.load_recovery_cache(&canonical) {
-            // Preserve disk file's line-ending metadata
             let (ending, trailing) = if let Ok(raw) = std::fs::read_to_string(&canonical) {
                 let e = if raw.contains("\r\n") { "\r\n".to_string() } else { "\n".to_string() };
                 let t = raw.ends_with('\n');
@@ -337,7 +427,6 @@ impl AppState {
             return Ok(());
         }
 
-        // 3. Disk load
         self.editor.open(&canonical)?;
         let buf = BufferState {
             lines: self.editor.lines.clone(),
@@ -363,8 +452,6 @@ impl AppState {
 
         self.leave_current_buffer();
 
-        // Recovery check — a "new" file that was created earlier, typed into,
-        // then lost to a crash
         if let Some(lines) = self.recovery.load_recovery_cache(&canonical) {
             self.editor.filename = Some(canonical.clone());
             self.editor.lines = lines;
@@ -391,7 +478,6 @@ impl AppState {
             return Ok(());
         }
 
-        // Fresh empty file
         self.editor.filename = Some(canonical.clone());
         self.editor.lines = vec![String::new()];
         self.editor.cursor = editor::Cursor { row: 0, col: 0 };
@@ -412,9 +498,6 @@ impl AppState {
         Ok(())
     }
 
-    /// Saves ONLY dirty buffers. Clean ones are skipped so we don't rewrite
-    /// files the user never touched. Preserves per-buffer line endings.
-    /// Clears the recovery snapshot for every successfully saved file.
     fn save_all_buffers(&mut self) -> Result<String, String> {
         self.cache_current_buffer();
         if self.buffer_cache.is_empty() {
@@ -441,8 +524,12 @@ impl AppState {
     }
 
     fn handle_paste_input(&mut self, text: &str) {
-        // Normalize CRLF → LF so pasting from a Windows clipboard doesn't
-        // inject stray \r into line content.
+        if self.show_file_finder {
+            let line = text.lines().next().unwrap_or("");
+            self.file_finder_query.push_str(line);
+            self.file_finder_selected = 0;
+            return;
+        }
         let text = text.replace("\r\n", "\n");
         if self.palette.is_active {
             self.palette.input_buffer.push_str(&text);
@@ -467,8 +554,109 @@ impl AppState {
             key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char(c)
         };
 
-        // Alt hotkeys take priority regardless of tree/palette state.
-        // (Previously they were unreachable when the file tree was open.)
+        // ── Ctrl shortcuts — highest priority ─────────────────────────
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('p') => {
+                    if self.show_file_finder {
+                        self.show_file_finder = false;
+                    } else {
+                        self.file_finder_candidates =
+                            collect_workspace_files(&self.file_tree.root, 5000);
+                        self.file_finder_query.clear();
+                        self.file_finder_selected = 0;
+                        self.show_file_finder = true;
+                    }
+                    return !self.should_exit;
+                }
+                KeyCode::Char('s') if !self.show_file_finder => {
+                    if self.editor.filename.is_some() {
+                        match self.editor.save() {
+                            Ok(msg) => {
+                                if let Some(ref f) = self.editor.filename {
+                                    let k = Self::normalize_path(f);
+                                    self.recovery.clear_recovery_cache(&k);
+                                }
+                                self.cache_current_buffer();
+                                self.command_history.push((msg, true));
+                            }
+                            Err(e) => {
+                                self.command_history
+                                    .push((format!("Save Error: {}", e), false));
+                            }
+                        }
+                    } else {
+                        self.command_history.push((
+                            "No file to save — use 'new <filename>' first.".into(),
+                            false,
+                        ));
+                    }
+                    return !self.should_exit;
+                }
+                KeyCode::Char('z') if !self.show_file_finder => {
+                    self.editor.end_typing_group();
+                    self.palette.reset_history_nav();
+                    if self.editor.undo() {
+                        self.sync_editor_after_change();
+                    }
+                    return !self.should_exit;
+                }
+                KeyCode::Char('y') if !self.show_file_finder => {
+                    self.editor.end_typing_group();
+                    self.palette.reset_history_nav();
+                    if self.editor.redo() {
+                        self.sync_editor_after_change();
+                    }
+                    return !self.should_exit;
+                }
+                _ => {}
+            }
+        }
+
+        // ── File finder modal ─────────────────────────────────────
+        if self.show_file_finder {
+            let is_plain = key.modifiers == KeyModifiers::NONE
+                || key.modifiers == KeyModifiers::SHIFT;
+            match key.code {
+                KeyCode::Esc => {
+                    self.show_file_finder = false;
+                }
+                KeyCode::Enter => {
+                    let chosen = self
+                        .get_filtered_files()
+                        .get(self.file_finder_selected)
+                        .map(|p| p.to_path_buf());
+                    self.show_file_finder = false;
+                    if let Some(path) = chosen {
+                        let s = path.to_string_lossy().to_string();
+                        if let Err(e) = self.open_buffered_file(&s) {
+                            self.command_history.push((format!("open: {}", e), false));
+                        }
+                    }
+                }
+                KeyCode::Up if is_plain => {
+                    self.file_finder_selected = self.file_finder_selected.saturating_sub(1);
+                }
+                KeyCode::Down if is_plain => {
+                    let max = self.get_filtered_files().len();
+                    if max > 0 && self.file_finder_selected + 1 < max {
+                        self.file_finder_selected += 1;
+                    }
+                }
+                KeyCode::Char(c) if is_plain => {
+                    self.file_finder_query.push(c);
+                    self.file_finder_selected = 0;
+                }
+                KeyCode::Backspace if is_plain => {
+                    self.file_finder_query.pop();
+                    self.file_finder_selected = 0;
+                }
+                _ => {}
+            }
+            return !self.should_exit;
+        }
+
+        // ── Alt hotkeys ───────────────────────────────────────────
         if is_alt('e') {
             self.file_tree.refresh();
             self.file_tree.is_visible = !self.file_tree.is_visible;
@@ -476,6 +664,9 @@ impl AppState {
             self.show_lsp_pane = !self.show_lsp_pane;
         } else if process::is_alt_t(&key) {
             self.palette.is_active = !self.palette.is_active;
+            if self.palette.is_active {
+                self.palette.reset_history_nav();
+            }
         } else if process::is_esc(&key) {
             if self.file_tree.is_visible {
                 self.file_tree.is_visible = false;
@@ -493,6 +684,17 @@ impl AppState {
                             self.command_history.push((format!("open: {}", e), false));
                         }
                         self.file_tree.is_visible = false;
+                    }
+                }
+                KeyCode::Backspace => {
+                    if self.file_tree.go_up() {
+                        self.command_history.push((
+                            format!("📁 Up to {}", self.file_tree.root.display()),
+                            true,
+                        ));
+                    } else {
+                        self.command_history
+                            .push(("Already at filesystem root.".into(), false));
                     }
                 }
                 _ => {}
@@ -514,17 +716,17 @@ impl AppState {
             KeyCode::Enter => {
                 let raw = self.palette.input_buffer.trim().to_string();
 
-                if let Some(theme_name) = raw.strip_prefix("theme:") {
-                    self.current_theme = Theme::from_input(theme_name);
-                    self.palette.input_buffer.clear();
-                    return;
+                if !raw.is_empty() {
+                    self.palette.push_history(raw.clone());
                 }
+
+                // NOTE: theme:/colorscheme: shortcuts removed.
+                // All colorscheme routing goes through PaletteAction::Theme
+                // and lands in execute_action's arm — one source of truth.
 
                 let action = self.palette.parse_command(self.editor.filename.as_deref());
                 match action {
                     palette::PaletteAction::Quit => {
-                        // `:q!` = explicit discard. Clear recovery for any
-                        // buffer still dirty in this session.
                         self.cache_current_buffer();
                         for (path, buf) in &self.buffer_cache {
                             if buf.dirty {
@@ -565,12 +767,6 @@ impl AppState {
                             Ok(_) => self.command_history.push((format!("open: {}", f), true)),
                             Err(e) => self.command_history.push((format!("open err: {}", e), false)),
                         }
-                        self.palette.input_buffer.clear();
-                        return;
-                    }
-                    palette::PaletteAction::Theme(ref name) => {
-                        self.current_theme = Theme::from_input(name);
-                        self.command_history.push((format!("theme: {}", name), true));
                         self.palette.input_buffer.clear();
                         return;
                     }
@@ -621,7 +817,11 @@ impl AppState {
                     )
                     .await;
 
-                // Palette mutations (cut/del/paste a-b) need to reach LSP + recovery
+                // Pull theme from editor after execute_action — the palette's
+                // Theme arm writes editor.current_theme; render reads
+                // state.current_theme. This one line is the sync point.
+                self.current_theme = self.editor.current_theme;
+
                 self.sync_editor_after_change();
 
                 if let Some(cmd) = lsp_cmd {
@@ -656,8 +856,18 @@ impl AppState {
                 self.command_history.push((msg, ok));
                 self.palette.input_buffer.clear();
             }
-            KeyCode::Char(c) => self.palette.input_buffer.push(c),
+            KeyCode::Up => {
+                self.palette.history_prev();
+            }
+            KeyCode::Down => {
+                self.palette.history_next();
+            }
+            KeyCode::Char(c) => {
+                self.palette.reset_history_nav();
+                self.palette.input_buffer.push(c);
+            }
             KeyCode::Backspace => {
+                self.palette.reset_history_nav();
                 self.palette.input_buffer.pop();
             }
             _ => {}
@@ -710,7 +920,13 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
     let banner_h = 1u16;
     let status_h = 1u16;
     let prompt_h = 1u16;
-    let term_h: u16 = if state.palette.is_active { 10 } else { 0 };
+
+    let term_h: u16 = if state.palette.is_active {
+        let preferred = std::cmp::min(20, h / 2).max(6);
+        preferred.min(h.saturating_sub(4))
+    } else {
+        0
+    };
 
     let main_y = banner_h;
     let main_h = h.saturating_sub(banner_h + status_h + prompt_h + term_h);
@@ -721,16 +937,26 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
     screen::begin_frame(out)?;
 
     // ── Banner ────────────────────────────────────────────────
-    let banner = " 🌸 ELIDE v3.0.0-lite — Hakugyokurou 🌸 ";
+    // Dynamic — reflects the current theme name + icon.
+    let (icon_l, icon_r) = match state.current_theme {
+        Theme::Hakugyokurou => ("🌸", "🌸"),
+        Theme::Stillness => ("◦", "◦"),
+    };
+    let banner = format!(
+        " {} ELIDE v3.1.0-special — {} {} ",
+        icon_l,
+        state.current_theme.name(),
+        icon_r
+    );
     screen::put(
         out,
         0,
         0,
-        banner,
+        &banner,
         &screen::Style::new(p.hint, p.bg_main).bold(),
     )?;
 
-    // ── Layout (tree + editor + LSP can all coexist) ──────────
+    // ── Layout ────────────────────────────────────────────────
     let tree_w = if state.file_tree.is_visible { w * 22 / 100 } else { 0 };
     let lsp_w = if state.show_lsp_pane { w * 25 / 100 } else { 0 };
     let editor_x = tree_w;
@@ -741,11 +967,25 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         let focused = !state.palette.is_active;
         let border = if focused { p.focus_border } else { p.border };
         screen::draw_box(out, 0, main_y, tree_w, main_h, border, p.bg_panel)?;
+
+        let root_str = state.file_tree.root.display().to_string();
+        let max_header = tree_w.saturating_sub(6) as usize;
+        let root_display = if root_str.chars().count() > max_header {
+            let last = state
+                .file_tree
+                .root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("?");
+            format!("…/{}", last)
+        } else {
+            root_str
+        };
         screen::put(
             out,
             1,
             main_y,
-            " 📁 Workspace ",
+            &format!(" 📁 {} ", root_display),
             &screen::Style::new(p.accent, p.bg_panel).bold(),
         )?;
 
@@ -760,7 +1000,9 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         {
             let y = main_y + 1 + i as u16;
             let indent = "  ".repeat(node.depth);
-            let prefix = if node.is_dir {
+            let prefix = if node.is_parent {
+                "⬆ "
+            } else if node.is_dir {
                 if state.file_tree.expanded_dirs.contains(&node.path) {
                     "📂 "
                 } else {
@@ -775,6 +1017,8 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
             let selected = i == state.file_tree.selected_idx;
             let style = if selected {
                 screen::Style::new(p.text, p.selected_file).bold()
+            } else if node.is_parent {
+                screen::Style::new(p.accent, p.bg_panel).bold()
             } else {
                 let fg = file_icon_color(&node.name, node.is_dir, p);
                 screen::Style::new(fg, p.bg_panel)
@@ -827,7 +1071,7 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         }
     }
 
-    // ── LSP pane (works alongside tree now) ───────────────────
+    // ── LSP pane ──────────────────────────────────────────────
     if state.show_lsp_pane && lsp_w > 0 {
         let lsp_x = w - lsp_w;
         screen::draw_box(out, lsp_x, main_y, lsp_w, main_h, p.border, p.bg_panel)?;
@@ -880,15 +1124,31 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         }
     }
 
-    // ── Terminal pane (when palette active) ───────────────────
+    // ── Terminal pane ─────────────────────────────────────────
     if term_h > 0 {
-        let start = state.command_history.len().saturating_sub(term_h as usize);
-        let slice = &state.command_history[start..];
-        for (i, (msg, ok)) in slice.iter().enumerate() {
+        let max_lines = term_h as usize;
+        let max_width = w.saturating_sub(2) as usize;
+
+        let mut lines_to_render: Vec<(String, bool)> = Vec::new();
+        for (msg, ok) in state.command_history.iter().rev() {
+            for line in msg.lines().rev() {
+                if lines_to_render.len() >= max_lines {
+                    break;
+                }
+                let clean = line.replace('\r', "").replace('\t', "    ");
+                let trunc: String = clean.chars().take(max_width).collect();
+                lines_to_render.push((trunc, *ok));
+            }
+            if lines_to_render.len() >= max_lines {
+                break;
+            }
+        }
+        lines_to_render.reverse();
+
+        for (i, (line, ok)) in lines_to_render.iter().enumerate() {
             let y = term_y + i as u16;
             let color = if *ok { p.term_text } else { p.term_error };
-            let trunc: String = msg.chars().take(w as usize).collect();
-            screen::put(out, 1, y, &trunc, &screen::Style::new(color, p.term_bg))?;
+            screen::put(out, 1, y, line, &screen::Style::new(color, p.term_bg))?;
         }
     }
 
@@ -940,7 +1200,7 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
             &screen::Style::new(p.term_command, p.input_bg),
         )?;
     } else {
-        let prompt = " : (Alt+T term, Alt+E tree, Alt+L LSP) ";
+        let prompt = " : (Alt+T term, Alt+E tree, Ctrl+P files, Ctrl+S save) ";
         screen::put(
             out,
             0,
@@ -951,7 +1211,11 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
     }
 
     // ── Cursor ────────────────────────────────────────────────
-    if !state.palette.is_active && !state.file_tree.is_visible && editor_w > 0 {
+    if !state.palette.is_active
+        && !state.file_tree.is_visible
+        && !state.show_file_finder
+        && editor_w > 0
+    {
         let cursor_row = main_y
             + 1
             + state
@@ -966,6 +1230,87 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         let cursor_col = editor_x + 6 + visual as u16;
         if cursor_row < main_y + main_h - 1 {
             screen::show_cursor(out, cursor_col.min(w.saturating_sub(1)), cursor_row)?;
+        }
+    }
+
+    // ── File finder modal ─────────────────────────────────────
+    if state.show_file_finder {
+        let area_w = std::cmp::min(w * 70 / 100, 80).max(40);
+        let area_h = std::cmp::min(h * 60 / 100, 20).max(8);
+        let area_x = (w.saturating_sub(area_w)) / 2;
+        let area_y = (h.saturating_sub(area_h)) / 2;
+
+        screen::fill(out, area_x, area_y, area_w, area_h, p.bg_panel)?;
+        screen::draw_box(
+            out,
+            area_x,
+            area_y,
+            area_w,
+            area_h,
+            p.focus_border,
+            p.bg_panel,
+        )?;
+
+        let filtered = state.get_filtered_files();
+        let total_count = state.file_finder_candidates.len();
+
+        let title = format!(
+            " 🔍 File Finder ({}/{}) ",
+            filtered.len(),
+            total_count
+        );
+        screen::put(
+            out,
+            area_x + 1,
+            area_y,
+            &title,
+            &screen::Style::new(p.accent, p.bg_panel).bold(),
+        )?;
+
+        let query_text = format!(" > {}_", state.file_finder_query);
+        screen::put(
+            out,
+            area_x + 2,
+            area_y + 1,
+            &query_text,
+            &screen::Style::new(p.text, p.bg_panel),
+        )?;
+
+        let list_start_y = area_y + 2;
+        let list_h = area_h.saturating_sub(3) as usize;
+        let inner_w = area_w.saturating_sub(4) as usize;
+
+        if filtered.is_empty() {
+            screen::put(
+                out,
+                area_x + 2,
+                list_start_y,
+                "(no matches)",
+                &screen::Style::new(p.comment, p.bg_panel),
+            )?;
+        } else {
+            let scroll_offset = if state.file_finder_selected >= list_h {
+                state.file_finder_selected - list_h + 1
+            } else {
+                0
+            };
+
+            for (i, path) in filtered.iter().skip(scroll_offset).take(list_h).enumerate() {
+                let actual_idx = scroll_offset + i;
+                let y = list_start_y + i as u16;
+                let display = path
+                    .strip_prefix(&state.file_tree.root)
+                    .ok()
+                    .map(|rel| rel.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.to_string_lossy().to_string());
+                let trunc: String = display.chars().take(inner_w).collect();
+                let style = if actual_idx == state.file_finder_selected {
+                    screen::Style::new(p.text, p.selected_file).bold()
+                } else {
+                    screen::Style::new(p.text_secondary, p.bg_panel)
+                };
+                screen::put(out, area_x + 2, y, &trunc, &style)?;
+            }
         }
     }
 

@@ -5,6 +5,7 @@ use crossterm::style::{Attribute, Color};
 pub enum Theme {
     #[default]
     Hakugyokurou,
+    Stillness,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -25,7 +26,7 @@ pub const PHANTOM_SHADOW: Color  = rgb(37, 38, 49);    // #252631
 pub const NIGHT_GARDEN: Color    = rgb(23, 24, 32);    // #171820
 
 // ============================================================
-// FULL HAKUGYOKUROU PALETTE STRUCT
+// FULL PALETTE STRUCT
 // ============================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,10 @@ pub struct ThemePalette {
     pub hint: Color,
 }
 
+// ============================================================
+// HAKUGYOKUROU — Cherry blossom / eternal spring
+// ============================================================
+
 pub const HAKUGYOKUROU: ThemePalette = ThemePalette {
     // 1. Core
     bg_main:          NIGHT_GARDEN,
@@ -179,19 +184,124 @@ pub const HAKUGYOKUROU: ThemePalette = ThemePalette {
     hint:             CHERRY_BLOSSOM,
 };
 
+// ============================================================
+// STILLNESS — Minimalist dark (muted sage / warm sand)
+// ============================================================
+
+pub const STILLNESS: ThemePalette = ThemePalette {
+    // 1. Core interface
+    bg_main:          rgb(32, 33, 36),
+    bg_secondary:     rgb(37, 38, 41),
+    bg_panel:         rgb(41, 43, 47),
+    surface_elevated: rgb(49, 51, 55),
+    selection:        rgb(62, 65, 69),
+    hover:            rgb(51, 54, 58),
+    border:           rgb(61, 64, 68),
+    divider:          rgb(48, 50, 53),
+    focus_border:     rgb(168, 183, 165),
+
+    // 2. Text
+    text:             rgb(212, 214, 210),
+    text_secondary:   rgb(176, 179, 173),
+    comment:          rgb(146, 151, 144),
+    text_disabled:    rgb(112, 117, 111),
+    placeholder:      rgb(133, 138, 131),
+    link:             rgb(168, 183, 165),
+
+    // 3. Syntax
+    keyword:          rgb(168, 183, 165),
+    function:         rgb(208, 193, 168),
+    variable:         rgb(212, 214, 210),
+    type_color:       rgb(168, 181, 189),
+    string:           rgb(183, 195, 174),
+    number:           rgb(194, 176, 160),
+    constant:         rgb(201, 183, 164),
+    macro_color:      rgb(183, 173, 160),
+    operator:         rgb(191, 194, 189),
+    attribute:        rgb(169, 176, 167),
+    punctuation:      rgb(163, 166, 159),
+    error:            rgb(209, 143, 143),
+
+    // 4. File explorer
+    folder_icon:      rgb(190, 181, 157),
+    rust_file:        rgb(194, 176, 160),
+    config_file:      rgb(168, 181, 189),
+    executable:       rgb(183, 195, 174),
+    selected_file:    rgb(62, 65, 69),
+    modified_file:    rgb(201, 183, 164),
+    git_status:       rgb(168, 183, 165),
+
+    // 5. Terminal
+    term_bg:          rgb(27, 29, 31),
+    term_text:        rgb(212, 214, 210),
+    term_command:     rgb(183, 195, 174),
+    term_path:        rgb(168, 181, 189),
+    term_success:     rgb(168, 183, 165),
+    term_warning:     rgb(201, 183, 164),
+    term_error:       rgb(209, 143, 143),
+    term_prompt:      rgb(176, 179, 173),
+
+    // 6. UI components
+    button_primary:       rgb(168, 183, 165),
+    button_primary_text:  rgb(32, 33, 36),
+    button_secondary:     rgb(51, 54, 58),
+    button_secondary_text:rgb(212, 214, 210),
+    input_bg:             rgb(37, 38, 41),
+    input_border:         rgb(61, 64, 68),
+    checkbox_checked:     rgb(168, 183, 165),
+    cursor:               rgb(212, 214, 210),
+    scrollbar:            rgb(83, 86, 82),
+    scrollbar_hover:      rgb(112, 117, 111),
+    tooltip_bg:           rgb(49, 51, 55),
+
+    // 7. Status & semantic
+    accent:           rgb(168, 183, 165),
+    success:          rgb(168, 183, 165),
+    warning:          rgb(201, 183, 164),
+    info:             rgb(168, 181, 189),
+    debug:            rgb(169, 176, 167),
+    hint:             rgb(183, 195, 174),
+};
+
+// ============================================================
+// LOOKUP
+// ============================================================
+
 impl Theme {
-    pub fn from_input(_input: &str) -> Self {
-        Theme::Hakugyokurou
+    pub fn from_input(input: &str) -> Option<Self> {
+        match input.trim().to_lowercase().as_str() {
+            "stillness" | "still" | "minimal" | "mono" => Some(Theme::Stillness),
+            "hakugyokurou" | "touhou" | "default" | "" => Some(Theme::Hakugyokurou),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Theme::Hakugyokurou => "Hakugyokurou",
+            Theme::Stillness => "Stillness",
+        }
+    }
+
+    pub const fn all_names() -> &'static [&'static str] {
+        &["hakugyokurou", "stillness"]
     }
 
     pub const fn palette(self) -> &'static ThemePalette {
-        &HAKUGYOKUROU
+        match self {
+            Theme::Hakugyokurou => &HAKUGYOKUROU,
+            Theme::Stillness => &STILLNESS,
+        }
     }
 }
 
 pub fn palette_for(theme: Theme) -> &'static ThemePalette {
     theme.palette()
 }
+
+// ============================================================
+// STATUS SYSTEM
+// ============================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -216,6 +326,10 @@ pub fn attribute_for_status(status: Status) -> Attribute {
     }
 }
 
+// ============================================================
+// TESTS
+// ============================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +346,53 @@ mod tests {
         assert_eq!(color_for_status_in(Theme::Hakugyokurou, Status::Modified), rgb(226, 197, 141));
         assert_eq!(color_for_status_in(Theme::Hakugyokurou, Status::Error), rgb(229, 140, 155));
         assert_eq!(attribute_for_status(Status::Modified), Attribute::Bold);
+    }
+
+    #[test]
+    fn test_stillness_palette() {
+        assert_eq!(palette_for(Theme::Stillness).bg_main, rgb(32, 33, 36));
+        assert_eq!(palette_for(Theme::Stillness).bg_panel, rgb(41, 43, 47));
+        assert_eq!(palette_for(Theme::Stillness).accent, rgb(168, 183, 165));
+        assert_eq!(palette_for(Theme::Stillness).hint, rgb(183, 195, 174));
+    }
+
+    #[test]
+    fn test_themes_are_distinct() {
+        // Sanity check — accidental copy/paste would produce identical palettes
+        assert_ne!(
+            palette_for(Theme::Hakugyokurou).bg_main,
+            palette_for(Theme::Stillness).bg_main
+        );
+        assert_ne!(
+            palette_for(Theme::Hakugyokurou).accent,
+            palette_for(Theme::Stillness).accent
+        );
+    }
+
+    #[test]
+    fn test_theme_from_input() {
+        assert_eq!(Theme::from_input("stillness"), Theme::Stillness);
+        assert_eq!(Theme::from_input("STILLNESS"), Theme::Stillness);
+        assert_eq!(Theme::from_input("  still  "), Theme::Stillness);
+        assert_eq!(Theme::from_input("minimal"), Theme::Stillness);
+        assert_eq!(Theme::from_input("mono"), Theme::Stillness);
+
+        assert_eq!(Theme::from_input("hakugyokurou"), Theme::Hakugyokurou);
+        assert_eq!(Theme::from_input("touhou"), Theme::Hakugyokurou);
+        assert_eq!(Theme::from_input(""), Theme::Hakugyokurou);
+        assert_eq!(Theme::from_input("unknown"), Theme::Hakugyokurou);
+    }
+
+    #[test]
+    fn test_status_works_for_both_themes() {
+        for theme in [Theme::Hakugyokurou, Theme::Stillness] {
+            let saved = color_for_status_in(theme, Status::Saved);
+            let modified = color_for_status_in(theme, Status::Modified);
+            let error = color_for_status_in(theme, Status::Error);
+            let p = palette_for(theme);
+            assert_eq!(saved, p.success);
+            assert_eq!(modified, p.warning);
+            assert_eq!(error, p.error);
+        }
     }
 }

@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "elide"
-version = "3.0.0-lite"
+version = "3.1.0-special"
 dependencies = [
  "anyhow",
  "arboard",

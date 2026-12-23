@@ -64,6 +64,15 @@ pub struct VisibleLine {
     pub text: String,
 }
 
+/// Snapshot of editor content + cursor for undo/redo.
+#[derive(Clone)]
+pub struct EditorSnapshot {
+    pub lines: Vec<String>,
+    pub cursor: Cursor,
+}
+
+pub const MAX_UNDO: usize = 100;
+
 pub struct Editor {
     pub filename: Option<String>,
     pub lines: Vec<String>,
@@ -76,6 +85,12 @@ pub struct Editor {
     pub line_ending: String,
     /// Whether the original file ended with a newline. Preserved on save.
     pub trailing_newline: bool,
+    /// Undo / redo stacks. Each entry is a full snapshot; simple but
+    /// correct for typical files.
+    pub undo_stack: Vec<EditorSnapshot>,
+    pub redo_stack: Vec<EditorSnapshot>,
+    /// Coalesces consecutive `insert_char` calls into one undo group.
+    pub last_was_typing: bool,
 }
 
 impl Editor {
@@ -90,6 +105,9 @@ impl Editor {
             current_theme: Theme::default(),
             line_ending: "\n".to_string(),
             trailing_newline: true,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_was_typing: false,
         }
     }
 
@@ -176,6 +194,79 @@ impl Editor {
             .collect()
     }
 
+    // ==========================================
+    // UNDO / REDO
+    // ==========================================
+
+    fn snapshot_now(&mut self) {
+        self.undo_stack.push(EditorSnapshot {
+            lines: self.lines.clone(),
+            cursor: self.cursor.clone(),
+        });
+        if self.undo_stack.len() > MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    /// Snapshot before typing. Consecutive calls are coalesced — typing
+    /// "hello" produces one undo entry, not five.
+    pub fn snapshot_for_typing(&mut self) {
+        if !self.last_was_typing {
+            self.snapshot_now();
+            self.last_was_typing = true;
+        }
+    }
+
+    /// Snapshot before a command-level edit (newline, backspace, delete,
+    /// palette operations). Always a new undo group.
+    pub fn snapshot_for_command(&mut self) {
+        self.snapshot_now();
+        self.last_was_typing = false;
+    }
+
+    /// Break the current typing-coalesce group. Called on cursor moves,
+    /// Ctrl+Z/Y, and any non-typing action.
+    pub fn end_typing_group(&mut self) {
+        self.last_was_typing = false;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if let Some(snap) = self.undo_stack.pop() {
+            self.redo_stack.push(EditorSnapshot {
+                lines: self.lines.clone(),
+                cursor: self.cursor.clone(),
+            });
+            self.lines = snap.lines;
+            self.cursor = snap.cursor;
+            self.is_dirty = true;
+            self.last_was_typing = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if let Some(snap) = self.redo_stack.pop() {
+            self.undo_stack.push(EditorSnapshot {
+                lines: self.lines.clone(),
+                cursor: self.cursor.clone(),
+            });
+            self.lines = snap.lines;
+            self.cursor = snap.cursor;
+            self.is_dirty = true;
+            self.last_was_typing = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    // ==========================================
+    // FILE I/O
+    // ==========================================
+
     pub fn open(&mut self, path: &str) -> Result<()> {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read file: {}", path))?;
@@ -200,6 +291,10 @@ impl Editor {
         self.row_offset = 0;
         self.col_offset = 0;
         self.is_dirty = false;
+        // Clear undo history when opening a new file
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_was_typing = false;
         Ok(())
     }
 
@@ -219,7 +314,12 @@ impl Editor {
         }
     }
 
+    // ==========================================
+    // EDITING
+    // ==========================================
+
     pub fn insert_char(&mut self, c: char) {
+        self.snapshot_for_typing();
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
@@ -235,12 +335,14 @@ impl Editor {
     }
 
     pub fn insert_tab(&mut self) {
+        self.snapshot_for_typing();
         for _ in 0..4 {
             self.insert_char(' ');
         }
     }
 
     pub fn insert_newline(&mut self) {
+        self.snapshot_for_command();
         if self.lines.is_empty() {
             self.lines.push(String::new());
             self.cursor.row = 0;
@@ -261,6 +363,7 @@ impl Editor {
     }
 
     pub fn backspace(&mut self) {
+        self.snapshot_for_command();
         if self.lines.is_empty() {
             return;
         }
@@ -285,6 +388,7 @@ impl Editor {
     }
 
     pub fn delete_char(&mut self) {
+        self.snapshot_for_command();
         if self.lines.is_empty() {
             return;
         }
@@ -305,6 +409,7 @@ impl Editor {
     }
 
     pub fn move_cursor(&mut self, row_delta: isize, col_delta: isize) {
+        self.end_typing_group();
         if self.lines.is_empty() {
             return;
         }
@@ -366,6 +471,8 @@ mod tests {
         assert!(!editor.is_dirty);
         assert_eq!(editor.line_ending, "\n");
         assert!(editor.trailing_newline);
+        assert!(editor.undo_stack.is_empty());
+        assert!(editor.redo_stack.is_empty());
     }
 
     #[test]
@@ -479,5 +586,116 @@ mod tests {
 
         let _ = fs::remove_file(&crlf_path);
         let _ = fs::remove_file(&lf_no_trailing_path);
+    }
+
+    // ==========================================
+    // UNDO / REDO TESTS
+    // ==========================================
+
+    #[test]
+    fn test_undo_single_char() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        assert_eq!(editor.lines[0], "a");
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "");
+        assert_eq!(editor.cursor.col, 0);
+        assert!(!editor.undo()); // nothing left
+    }
+
+    #[test]
+    fn test_typing_is_coalesced() {
+        let mut editor = Editor::new();
+        editor.insert_char('h');
+        editor.insert_char('e');
+        editor.insert_char('l');
+        editor.insert_char('l');
+        editor.insert_char('o');
+        assert_eq!(editor.lines[0], "hello");
+        // One undo should remove the whole word
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "");
+    }
+
+    #[test]
+    fn test_typing_breaks_on_cursor_move() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        editor.insert_char('b');
+        editor.move_cursor(0, -1); // break typing group
+        editor.insert_char('X');
+        assert_eq!(editor.lines[0], "aXb");
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "ab");
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "");
+    }
+
+    #[test]
+    fn test_undo_newline() {
+        let mut editor = Editor::new();
+        editor.insert_char('h');
+        editor.insert_char('i');
+        editor.insert_newline();
+        editor.insert_char('t');
+        assert_eq!(editor.lines, vec!["hi".to_string(), "t".to_string()]);
+        // Undo removes 't' (typing group)
+        assert!(editor.undo());
+        assert_eq!(editor.lines, vec!["hi".to_string(), String::new()]);
+        // Undo removes newline (command group)
+        assert!(editor.undo());
+        assert_eq!(editor.lines, vec!["hi".to_string()]);
+        // Undo removes "hi" (typing group)
+        assert!(editor.undo());
+        assert_eq!(editor.lines, vec![String::new()]);
+    }
+
+    #[test]
+    fn test_redo_after_undo() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        editor.insert_char('b');
+        assert_eq!(editor.lines[0], "ab");
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "");
+        assert!(editor.redo());
+        assert_eq!(editor.lines[0], "ab");
+    }
+
+    #[test]
+    fn test_redo_cleared_on_new_edit() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "");
+        // New edit clears redo
+        editor.insert_char('b');
+        assert!(!editor.redo());
+        assert_eq!(editor.lines[0], "b");
+    }
+
+    #[test]
+    fn test_undo_backspace() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        editor.insert_char('b');
+        editor.backspace();
+        assert_eq!(editor.lines[0], "a");
+        // Undo backspace
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "ab");
+    }
+
+    #[test]
+    fn test_undo_delete_char() {
+        let mut editor = Editor::new();
+        editor.insert_char('a');
+        editor.insert_char('b');
+        editor.move_cursor(0, -2);
+        editor.delete_char();
+        assert_eq!(editor.lines[0], "b");
+        // Undo delete
+        assert!(editor.undo());
+        assert_eq!(editor.lines[0], "ab");
     }
 }
