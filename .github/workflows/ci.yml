@@ -3,101 +3,172 @@ name: build-universal-linux
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  # 1. Build Universal Static Binary (Musl - runs on EVERY Linux distro: Alpine, Void, NixOS, Arch, Ubuntu, etc.)
+  # ───────────────────────────────────────────────────────────────
+  # 1. Static musl binary — runs on any Linux distro with a display
+  # ───────────────────────────────────────────────────────────────
   build-static-musl:
-    name: Build Universal Static Binary (musl)
+    name: Static Binary (musl, x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust Musl Target
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
 
-      - name: Install Build Dependencies
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install musl-tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Build Static Binary
-        run: cargo build --release --target x86_64-unknown-linux-musl
+      - name: Build
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
 
-      - name: Strip Binary
-        run: strip target/x86_64-unknown-linux-musl/release/elide
+      - name: Strip binary
+        run: |
+          strip --strip-all target/x86_64-unknown-linux-musl/release/elide 2>/dev/null || \
+          strip target/x86_64-unknown-linux-musl/release/elide 2>/dev/null || true
 
-      - name: Upload Static Musl Binary Artifact
-        uses: actions/upload-artifact@v4
+      - name: Verify static linkage
+        run: |
+          file target/x86_64-unknown-linux-musl/release/elide
+          ldd target/x86_64-unknown-linux-musl/release/elide 2>&1 || \
+            echo "static binary — no dynamic dependencies"
+
+      - uses: actions/upload-artifact@v4
         with:
           name: elide-x86_64-linux-static-musl
           path: target/x86_64-unknown-linux-musl/release/elide
+          if-no-files-found: error
 
-  # 2. Build Universal AppImage (Single file run-anywhere executable)
+  # ───────────────────────────────────────────────────────────────
+  # 2. AppImage — single-file executable
+  # ───────────────────────────────────────────────────────────────
   build-appimage:
-    name: Build Universal AppImage
+    name: AppImage (x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Release Binary
-        run: cargo build --release
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo-appimage
-        run: cargo install cargo-appimage
+      - name: Build release
+        run: cargo build --release --locked
 
-      - name: Create AppImage Directory Structure
+      - name: Prepare AppDir
         run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/scalable/apps
+          mkdir -p AppDir/usr/bin
+          mkdir -p AppDir/usr/share/icons/hicolor/scalable/apps
+          mkdir -p AppDir/usr/share/applications
+
           cp target/release/elide AppDir/usr/bin/elide
-          cp elide.jpeg AppDir/elide.jpeg
-          cat << 'EOF' > AppDir/elide.desktop
+
+          # Icon — renamed to match the desktop file reference
+          cp ELIDE-logo.jpeg AppDir/elide.jpeg
+          cp ELIDE-logo.jpeg AppDir/usr/share/icons/hicolor/scalable/apps/elide.jpeg
+
+          # Desktop entry — Terminal=true so a terminal is opened for TUI
+          cat > AppDir/elide.desktop <<'EOF'
           [Desktop Entry]
+          Type=Application
           Name=ELIDE
           Exec=elide
           Icon=elide
-          Type=Application
-          Categories=Development;IDE;TextEditor;
           Terminal=true
+          Categories=Development;IDE;TextEditor;
+          Comment=Lightweight Rust TUI development environment
           EOF
+          cp AppDir/elide.desktop AppDir/usr/share/applications/elide.desktop
+
+      - name: Download appimagetool
+        run: |
+          wget -q -O appimagetool \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
 
       - name: Build AppImage
-        run: cargo appimage
+        # --appimage-extract-and-run is required in CI (no FUSE available)
+        # --no-appstream skips the appstream metadata requirement
+        run: |
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run \
+            --no-appstream AppDir elide-x86_64.AppImage
 
-      - name: Upload AppImage Artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: elide-x86_64.AppImage
-          path: "*.AppImage"
+          path: elide-x86_64.AppImage
+          if-no-files-found: error
 
-  # 3. Build .deb & .rpm for native Debian/Fedora integration
+  # ───────────────────────────────────────────────────────────────
+  # 3. .deb (Debian/Ubuntu) + .rpm (Fedora/RHEL)
+  # ───────────────────────────────────────────────────────────────
   build-distro-packages:
-    name: Build .deb and .rpm Packages
+    name: Debian + RPM Packages
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Packaging Helpers
-        run: |
-          cargo install cargo-deb
-          cargo install cargo-generate-rpm
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Build .deb Package
-        run: cargo deb
-
-      - name: Build .rpm Package
+      - name: Install packaging tools
         run: |
-          cargo build --release
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev
+          cargo install cargo-deb --locked
+          cargo install cargo-generate-rpm --locked
+
+      - name: Build .deb
+        run: cargo deb --locked
+
+      - name: Build .rpm
+        run: |
+          cargo build --release --locked
           cargo generate-rpm
 
-      - name: Upload .deb & .rpm Artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: elide-deb-rpm-packages
+          name: elide-deb-rpm
           path: |
             target/debian/*.deb
             target/generate-rpm/*.rpm
+          if-no-files-found: error
+
+  # ───────────────────────────────────────────────────────────────
+  # 4. Release — runs only on v* tags, attaches artifacts to release
+  # ───────────────────────────────────────────────────────────────
+  release:
+    name: Publish Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-static-musl, build-appimage, build-distro-packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: find artifacts -type f -exec ls -lh {} \;
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/elide-x86_64-linux-static-musl/elide
+            artifacts/elide-x86_64.AppImage/elide-x86_64.AppImage
+            artifacts/elide-deb-rpm/target/debian/*.deb
+            artifacts/elide-deb-rpm/target/generate-rpm/*.rpm

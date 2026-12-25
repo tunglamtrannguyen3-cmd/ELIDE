@@ -244,6 +244,32 @@ pub fn is_esc(key: &KeyEvent) -> bool {
 // 3. DISK RECOVERY CACHE
 // ==========================================
 
+/// Platform-appropriate user cache directory (base, before the
+/// `elide/recovery` suffix).
+///
+/// - Linux:   `$XDG_CACHE_HOME` or `~/.cache`
+/// - macOS:   `~/Library/Caches`
+/// - Windows: `%LOCALAPPDATA%`
+/// - Fallback: system temp dir (rare — only if no HOME/USERPROFILE)
+fn user_cache_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        if cfg!(target_os = "macos") {
+            return home.join("Library").join("Caches");
+        }
+        return home.join(".cache");
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local);
+    }
+    std::env::temp_dir()
+}
+
 #[derive(Debug, Clone)]
 pub struct RecoveryCache {
     pub cache_dir: PathBuf,
@@ -251,8 +277,23 @@ pub struct RecoveryCache {
 
 impl RecoveryCache {
     pub fn new() -> Self {
-        let cache_dir = std::env::temp_dir().join("elide_recovery");
+        // Was: std::env::temp_dir().join("elide_recovery")
+        //
+        // Why the change:
+        //  1. /tmp gets wiped on reboot on most Linux distros, which broke
+        //     crash recovery across a power cycle. ~/.cache/... survives.
+        //  2. /tmp/elide_recovery/ was created with the default umask
+        //     (typically 0755), so on a shared machine other users could
+        //     read your unsaved snapshots. We chmod to 0700 below.
+        let cache_dir = user_cache_dir().join("elide").join("recovery");
         let _ = fs::create_dir_all(&cache_dir);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700));
+        }
+
         Self { cache_dir }
     }
 
@@ -276,6 +317,15 @@ impl RecoveryCache {
         let mut content = lines.join("\n");
         content.push('\n');
         fs::write(&target, content)?;
+
+        // On unix, tighten the file permission too (paranoia — 0644 would
+        // be readable by other users on the same machine).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
+        }
+
         Ok(target)
     }
 
@@ -360,7 +410,9 @@ mod tests {
 
     #[test]
     fn test_recovery_cache_lifecycle() {
-        let mut cache = RecoveryCache::new();
+        // NOTE: `cache` doesn't need to be `mut` — all RecoveryCache
+        // methods take `&self`. This was the "unused mut" warning.
+        let cache = RecoveryCache::new();
         let test_path = std::env::temp_dir()
             .join("elide_test_target.rs")
             .to_string_lossy()

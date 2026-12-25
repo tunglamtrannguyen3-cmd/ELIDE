@@ -236,6 +236,7 @@ struct AppState {
     lsp_client: LspClient,
     current_diagnostics: HashMap<String, Vec<Diagnostic>>,
     command_history: Vec<(String, bool)>,
+    terminal_scroll: usize,
     clipboard: String,
     system_clipboard: SystemClipboard,
     doc_version: u32,
@@ -249,6 +250,10 @@ struct AppState {
     file_finder_query: String,
     file_finder_selected: usize,
     file_finder_candidates: Vec<PathBuf>,
+    // ── Help modal ──────────────────────────────────────────────
+    show_help: bool,
+    help_command: Option<String>,
+    help_scroll: usize,
 }
 
 impl AppState {
@@ -260,6 +265,7 @@ impl AppState {
             lsp_client: LspClient::new(),
             current_diagnostics: HashMap::new(),
             command_history: Vec::new(),
+            terminal_scroll: 0,
             clipboard: String::new(),
             system_clipboard: SystemClipboard::new(),
             doc_version: 1,
@@ -273,7 +279,15 @@ impl AppState {
             file_finder_query: String::new(),
             file_finder_selected: 0,
             file_finder_candidates: Vec::new(),
+            show_help: false,
+            help_command: None,
+            help_scroll: 0,
         }
+    }
+
+    fn push_output(&mut self, msg: String, ok: bool) {
+        self.command_history.push((msg, ok));
+        self.terminal_scroll = 0;
     }
 
     fn normalize_path(p: &str) -> String {
@@ -554,7 +568,26 @@ impl AppState {
             key.modifiers.contains(KeyModifiers::ALT) && key.code == KeyCode::Char(c)
         };
 
-        // ── Ctrl shortcuts — highest priority ─────────────────────────
+        // ── Help modal — checked FIRST so no other shortcut fires while open ──
+        if self.show_help {
+            match key.code {
+                KeyCode::Esc => {
+                    self.show_help = false;
+                    self.help_scroll = 0;
+                    self.help_command = None;
+                }
+                KeyCode::PageUp => {
+                    self.help_scroll = self.help_scroll.saturating_sub(5);
+                }
+                KeyCode::PageDown => {
+                    self.help_scroll = self.help_scroll.saturating_add(5);
+                }
+                _ => {}
+            }
+            return !self.should_exit;
+        }
+
+        // ── Ctrl shortcuts ────────────────────────────────────────
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('p') => {
@@ -720,27 +753,53 @@ impl AppState {
                     self.palette.push_history(raw.clone());
                 }
 
-                // NOTE: theme:/colorscheme: shortcuts removed.
-                // All colorscheme routing goes through PaletteAction::Theme
-                // and lands in execute_action's arm — one source of truth.
-
                 let action = self.palette.parse_command(self.editor.filename.as_deref());
                 match action {
                     palette::PaletteAction::Quit => {
+                        // Quit — PRESERVE recovery. Quitting should never
+                        // lose work. Flush one final snapshot if dirty.
+                        if let Some(ref f) = self.editor.filename {
+                            if self.editor.is_dirty {
+                                let _ = self.recovery.write_recovery_cache(f, &self.editor.lines);
+                            }
+                        }
+                        self.cache_current_buffer();
+                        self.should_exit = true;
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::Discard => {
+                        // Discard — explicit "I mean it": clear all recovery,
+                        // then quit. Next open shows the disk version.
                         self.cache_current_buffer();
                         for (path, buf) in &self.buffer_cache {
                             if buf.dirty {
                                 self.recovery.clear_recovery_cache(path);
                             }
                         }
+                        if let Some(ref f) = self.editor.filename {
+                            if self.editor.is_dirty {
+                                self.recovery.clear_recovery_cache(f);
+                            }
+                        }
                         self.should_exit = true;
+                        self.palette.input_buffer.clear();
+                        return;
+                    }
+                    palette::PaletteAction::Help(ref cmd) => {
+                        // Open help modal. Palette closes so the modal is
+                        // the only thing on screen — unambiguous.
+                        self.show_help = true;
+                        self.help_command = cmd.clone();
+                        self.help_scroll = 0;
+                        self.palette.is_active = false;
                         self.palette.input_buffer.clear();
                         return;
                     }
                     palette::PaletteAction::SaveAll => {
                         match self.save_all_buffers() {
-                            Ok(m) => self.command_history.push((m, true)),
-                            Err(e) => self.command_history.push((e, false)),
+                            Ok(m) => self.push_output(m, true),
+                            Err(e) => self.push_output(e, false),
                         }
                         self.palette.input_buffer.clear();
                         return;
@@ -753,8 +812,8 @@ impl AppState {
                     }
                     palette::PaletteAction::New(ref f) if !f.is_empty() => {
                         match self.new_buffered_file(f) {
-                            Ok(_) => self.command_history.push((format!("new: {}", f), true)),
-                            Err(e) => self.command_history.push((format!("new err: {}", e), false)),
+                            Ok(_) => self.push_output(format!("new: {}", f), true),
+                            Err(e) => self.push_output(format!("new err: {}", e), false),
                         }
                         self.palette.input_buffer.clear();
                         return;
@@ -764,8 +823,8 @@ impl AppState {
                         if !f.is_empty() =>
                     {
                         match self.open_buffered_file(f) {
-                            Ok(_) => self.command_history.push((format!("open: {}", f), true)),
-                            Err(e) => self.command_history.push((format!("open err: {}", e), false)),
+                            Ok(_) => self.push_output(format!("open: {}", f), true),
+                            Err(e) => self.push_output(format!("open err: {}", e), false),
                         }
                         self.palette.input_buffer.clear();
                         return;
@@ -779,7 +838,7 @@ impl AppState {
                             .join("\n");
                         self.clipboard = text.clone();
                         let _ = self.system_clipboard.set_text(&text);
-                        self.command_history.push(("copied history".into(), true));
+                        self.push_output("copied history".into(), true);
                         self.palette.input_buffer.clear();
                         return;
                     }
@@ -795,7 +854,7 @@ impl AppState {
                             .join("\n");
                         self.clipboard = text.clone();
                         let _ = self.system_clipboard.set_text(&text);
-                        self.command_history.push(("copied LSP".into(), true));
+                        self.push_output("copied LSP".into(), true);
                         self.palette.input_buffer.clear();
                         return;
                     }
@@ -817,12 +876,18 @@ impl AppState {
                     )
                     .await;
 
-                // Pull theme from editor after execute_action — the palette's
-                // Theme arm writes editor.current_theme; render reads
-                // state.current_theme. This one line is the sync point.
                 self.current_theme = self.editor.current_theme;
-
                 self.sync_editor_after_change();
+
+                // If a successful action left the buffer clean (e.g. `:w`
+                // just wrote to disk), disk is authoritative — clear its
+                // recovery snapshot so next open shows disk, not stale.
+                if ok && !self.editor.is_dirty {
+                    if let Some(ref f) = self.editor.filename {
+                        let k = Self::normalize_path(f);
+                        self.recovery.clear_recovery_cache(&k);
+                    }
+                }
 
                 if let Some(cmd) = lsp_cmd {
                     let curr = std::env::current_dir()
@@ -844,23 +909,32 @@ impl AppState {
                     {
                         Ok(_) => {
                             self.show_lsp_pane = true;
-                            self.command_history
-                                .push((format!("LSP: {}", cmd), true));
+                            self.push_output(format!("LSP: {}", cmd), true);
                         }
-                        Err(e) => self
-                            .command_history
-                            .push((format!("LSP failed: {}", e), false)),
+                        Err(e) => self.push_output(format!("LSP failed: {}", e), false),
                     }
                 }
 
-                self.command_history.push((msg, ok));
+                self.push_output(msg, ok);
                 self.palette.input_buffer.clear();
             }
-            KeyCode::Up => {
+            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.palette.history_prev();
             }
-            KeyCode::Down => {
+            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.palette.history_next();
+            }
+            KeyCode::End => {
+                self.palette.reset_history_nav();
+                if let Some(last) = self.palette.history.last().cloned() {
+                    self.palette.input_buffer = last;
+                }
+            }
+            KeyCode::PageUp => {
+                self.terminal_scroll = self.terminal_scroll.saturating_add(10);
+            }
+            KeyCode::PageDown => {
+                self.terminal_scroll = self.terminal_scroll.saturating_sub(10);
             }
             KeyCode::Char(c) => {
                 self.palette.reset_history_nav();
@@ -937,7 +1011,6 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
     screen::begin_frame(out)?;
 
     // ── Banner ────────────────────────────────────────────────
-    // Dynamic — reflects the current theme name + icon.
     let (icon_l, icon_r) = match state.current_theme {
         Theme::Hakugyokurou => ("🌸", "🌸"),
         Theme::Stillness => ("◦", "◦"),
@@ -1124,31 +1197,50 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         }
     }
 
-    // ── Terminal pane ─────────────────────────────────────────
+    // ── Terminal pane (scrollable) ────────────────────────────
     if term_h > 0 {
         let max_lines = term_h as usize;
         let max_width = w.saturating_sub(2) as usize;
 
-        let mut lines_to_render: Vec<(String, bool)> = Vec::new();
-        for (msg, ok) in state.command_history.iter().rev() {
-            for line in msg.lines().rev() {
-                if lines_to_render.len() >= max_lines {
-                    break;
-                }
-                let clean = line.replace('\r', "").replace('\t', "    ");
-                let trunc: String = clean.chars().take(max_width).collect();
-                lines_to_render.push((trunc, *ok));
-            }
-            if lines_to_render.len() >= max_lines {
-                break;
-            }
-        }
-        lines_to_render.reverse();
+        let all_lines: Vec<(String, bool)> = state
+            .command_history
+            .iter()
+            .flat_map(|(msg, ok)| {
+                let ok = *ok;
+                msg.lines().map(move |l| (l.to_string(), ok))
+            })
+            .collect();
 
-        for (i, (line, ok)) in lines_to_render.iter().enumerate() {
+        let total = all_lines.len();
+        let max_scroll = total.saturating_sub(max_lines);
+        let scroll = state.terminal_scroll.min(max_scroll);
+
+        if state.terminal_scroll != scroll {
+            state.terminal_scroll = scroll;
+        }
+
+        let window_end = total.saturating_sub(scroll);
+        let window_start = window_end.saturating_sub(max_lines);
+
+        for (i, (raw, ok)) in all_lines[window_start..window_end].iter().enumerate() {
             let y = term_y + i as u16;
+            let clean = raw.replace('\r', "").replace('\t', "    ");
+            let trunc: String = clean.chars().take(max_width).collect();
             let color = if *ok { p.term_text } else { p.term_error };
-            screen::put(out, 1, y, line, &screen::Style::new(color, p.term_bg))?;
+            screen::put(out, 1, y, &trunc, &screen::Style::new(color, p.term_bg))?;
+        }
+
+        if scroll > 0 {
+            let indicator = format!(" ↑{} ", scroll);
+            let ind_len = indicator.chars().count() as u16;
+            let ind_x = w.saturating_sub(ind_len);
+            screen::put(
+                out,
+                ind_x,
+                term_y,
+                &indicator,
+                &screen::Style::new(p.term_warning, p.term_bg).bold(),
+            )?;
         }
     }
 
@@ -1214,6 +1306,7 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
     if !state.palette.is_active
         && !state.file_tree.is_visible
         && !state.show_file_finder
+        && !state.show_help
         && editor_w > 0
     {
         let cursor_row = main_y
@@ -1314,6 +1407,83 @@ fn render<W: Write>(out: &mut W, state: &mut AppState, size: (u16, u16)) -> Resu
         }
     }
 
+    // ── Help modal ────────────────────────────────────────────
+    if state.show_help {
+        let area_w = std::cmp::min(w * 80 / 100, 72).max(54);
+        let area_h = std::cmp::min(h * 85 / 100, 30).max(14);
+        let area_x = (w.saturating_sub(area_w)) / 2;
+        let area_y = (h.saturating_sub(area_h)) / 2;
+
+        screen::fill(out, area_x, area_y, area_w, area_h, p.bg_panel)?;
+        screen::draw_box(out, area_x, area_y, area_w, area_h, p.focus_border, p.bg_panel)?;
+
+        let (title, lines) = if let Some(ref name) = state.help_command {
+            (format!(" ❓ help {} ", name), palette::command_help_lines(name))
+        } else {
+            (" ❓ Help (Esc to close) ".to_string(), palette::help_list_lines())
+        };
+        screen::put(
+            out,
+            area_x + 1,
+            area_y,
+            &title,
+            &screen::Style::new(p.accent, p.bg_panel).bold(),
+        )?;
+
+        let inner_w = area_w.saturating_sub(4) as usize;
+        let inner_h_full = area_h.saturating_sub(2) as usize;
+        let needs_scroll = lines.len() > inner_h_full;
+        let inner_h = if needs_scroll {
+            area_h.saturating_sub(3) as usize
+        } else {
+            inner_h_full
+        };
+        let max_scroll = lines.len().saturating_sub(inner_h);
+        let scroll = state.help_scroll.min(max_scroll);
+        if state.help_scroll != scroll {
+            state.help_scroll = scroll;
+        }
+
+        for (i, raw) in lines.iter().skip(scroll).take(inner_h).enumerate() {
+            let y = area_y + 1 + i as u16;
+            let line: String = raw.chars().take(inner_w).collect();
+            let t = raw.trim();
+            let is_header = matches!(
+                t,
+                "COMMANDS" | "KEYBINDS" | "WHAT IT DOES" | "HOW TO USE IT" | "EXAMPLE"
+            );
+            let style = if is_header {
+                screen::Style::new(p.accent, p.bg_panel).bold()
+            } else {
+                screen::Style::new(p.text, p.bg_panel)
+            };
+            screen::put(out, area_x + 2, y, &line, &style)?;
+        }
+
+        if needs_scroll {
+            let visible_end = scroll + inner_h;
+            let ind = if scroll == 0 {
+                format!(" 1-{} of {}  ↓ PageDown ", visible_end, lines.len())
+            } else if visible_end >= lines.len() {
+                format!(" {}-{} of {}  ↑ PageUp ", scroll + 1, lines.len(), lines.len())
+            } else {
+                format!(
+                    " {}-{} of {}  ↑↓ PageUp/PageDown ",
+                    scroll + 1,
+                    visible_end,
+                    lines.len()
+                )
+            };
+            screen::put(
+                out,
+                area_x + 2,
+                area_y + area_h - 2,
+                &ind,
+                &screen::Style::new(p.term_warning, p.bg_panel).bold(),
+            )?;
+        }
+    }
+
     screen::end_frame(out)?;
     Ok(())
 }
@@ -1363,8 +1533,20 @@ async fn main() -> Result<()> {
             Ok(InputEvent::Paste(text)) => {
                 state.handle_paste_input(&text);
             }
-            Ok(InputEvent::ScrollUp) => state.editor.move_cursor(-3, 0),
-            Ok(InputEvent::ScrollDown) => state.editor.move_cursor(3, 0),
+            Ok(InputEvent::ScrollUp) => {
+                if state.palette.is_active {
+                    state.terminal_scroll = state.terminal_scroll.saturating_add(3);
+                } else {
+                    state.editor.move_cursor(-3, 0);
+                }
+            }
+            Ok(InputEvent::ScrollDown) => {
+                if state.palette.is_active {
+                    state.terminal_scroll = state.terminal_scroll.saturating_sub(3);
+                } else {
+                    state.editor.move_cursor(3, 0);
+                }
+            }
             Ok(InputEvent::Resize) | Ok(InputEvent::Tick) => {
                 if let Ok(s) = terminal::size() {
                     size = s;

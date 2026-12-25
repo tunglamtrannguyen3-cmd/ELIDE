@@ -8,8 +8,9 @@ pub enum PaletteAction {
     Save(Option<String>),
     SaveAll,
     Quit,
+    Discard,                 // ← quit + clear recovery (explicit)
     Info,
-    Help,
+    Help(Option<String>),    // ← None = list, Some(name) = per-command
     Bro,
     Funcs,
     Joke(String),
@@ -61,7 +62,6 @@ impl Palette {
         }
     }
 
-    /// Record a command in history. Skips consecutive duplicates.
     pub fn push_history(&mut self, cmd: String) {
         let cmd = cmd.trim().to_string();
         if cmd.is_empty() {
@@ -163,6 +163,13 @@ impl Palette {
                 }
             }
         }
+        // help <name> → per-command help modal
+        if let Some(arg) = trimmed.strip_prefix("help ") {
+            let arg = arg.trim().trim_matches('"').trim_matches('\'');
+            if !arg.is_empty() {
+                return PaletteAction::Help(Some(arg.to_string()));
+            }
+        }
 
         if let Some(rest) = trimmed.strip_prefix("paste ") {
             let rest = rest.trim_start();
@@ -194,9 +201,14 @@ impl Palette {
         match trimmed {
             "-s" | "--save" | "save" | ":w" => return PaletteAction::Save(None),
             "-sa" | "--save-all" | "wa" | ":wa" => return PaletteAction::SaveAll,
-            "-l" | ":q!" | "q!" | "quit!" => return PaletteAction::Quit,
+            // Quit — preserves recovery so unsaved work comes back next open.
+            "-l" | ":q!" | "q!" | "quit!" | ":q" | "q" => return PaletteAction::Quit,
+            // Discard — explicit "I mean it": clears recovery, then quit.
+            ":discard" | "discard" | "q!!" | ":q!!" => return PaletteAction::Discard,
             "-i" | "--info" | "info" => return PaletteAction::Info,
-            "-h" | "-?" | "--help" | "help" | "?" => return PaletteAction::Help,
+            "-h" | "-?" | "--help" | "help" | "?" | ":help" | ":h" => {
+                return PaletteAction::Help(None)
+            }
             "-bro!" | "bro" | "-bro" => return PaletteAction::Bro,
             ":funcs" => return PaletteAction::Funcs,
             "copy" | "\"+y" => return PaletteAction::Copy(None),
@@ -206,7 +218,6 @@ impl Palette {
             "cut" | ":cut" => return PaletteAction::Cut(String::new()),
             "del" | ":del" => return PaletteAction::Delete(String::new()),
             "tree" | "workspace" | ":tree" | ":files" => return PaletteAction::Tree,
-            // Bare colorscheme / theme → list available
             "colorscheme" | ":colorscheme" | "theme" | ":theme" => {
                 return PaletteAction::Theme(String::new())
             }
@@ -698,39 +709,10 @@ impl Palette {
                 );
                 (info, true)
             }
-            PaletteAction::Help => (
-                "ELIDE COMMANDS:\n\
-                 - Alt+T                        : Toggle command/terminal palette\n\
-                 - Alt+E                        : Toggle file tree\n\
-                 - Alt+L                        : Toggle LSP diagnostics pane\n\
-                 - Ctrl+S                       : Save current buffer\n\
-                 - Ctrl+P                       : Quick file switcher (fuzzy)\n\
-                 - Ctrl+Z / Ctrl+Y              : Undo / redo\n\
-                 - Up / Down (in palette)       : Browse command history\n\
-                 - :42 / goto 42 / g 42         : Jump to line\n\
-                 - new <file> / code <file>     : Create or open a file\n\
-                 - :w / save / -s [file]        : Save current buffer\n\
-                 - wa / :wa / -sa               : Save all dirty buffers\n\
-                 - :q! / q! / -l                : Quit without saving\n\
-                 - tree / :tree / workspace     : Toggle file tree\n\
-                 - colorscheme <name>           : Switch colorscheme (alias: theme <name>)\n\
-                 - colorscheme                  : List available colorschemes\n\
-                 - search <term> / / <term>     : Search in buffer\n\
-                 - :funcs                       : List functions in buffer\n\
-                 - copy [a-b]                   : Copy buffer or range to clipboard\n\
-                 - cut a-b / cut all            : Cut lines a-b (or all) to clipboard\n\
-                 - del a-b / del all            : Delete lines a-b (or all)\n\
-                 - paste                        : Paste clipboard at cursor\n\
-                 - paste a-b                    : Replace lines a-b with clipboard\n\
-                 - paste a-b <code>             : Replace lines a-b with <code>\n\
-                 - copy term / copy lsp         : Copy terminal history or LSP diagnostics\n\
-                 - lsp <cmd>                    : Start LSP server\n\
-                 - sh <cmd> / !# <cmd>          : Run shell command\n\
-                 - acel <cmd> / /! <cmd>        : Run interactive command\n\
-                 - -bro! / --im-*               : Recovery & easter egg commands"
-                    .to_string(),
-                true,
-            ),
+            // Help is intercepted by main.rs and opens the modal window.
+            // This arm only runs if execute_action is called directly
+            // (tests, future code).
+            PaletteAction::Help(_) => ("See the help modal.".to_string(), true),
             PaletteAction::Funcs => {
                 fn is_func_line(lang: &str, trimmed: &str) -> bool {
                     if trimmed.is_empty()
@@ -849,10 +831,52 @@ impl Palette {
                         "Type -bro! for a game recommendation.",
                         "Challenge yourself to implement a small utility without external dependencies.",
                     ],
+                    // --im-hungry shows food ideas from every cuisine.
                     "--im-hungry" => vec![
-                        "FF Soup (4 servings): Broth from rotisserie chicken bones, leftover chicken, 1/3 can Spam, dried veggies, seasonings, and 4 beaten eggs stirred into ribbons.",
-                        "La Económica: Ketchup on tortillas, 2/3 can Spam, and cheese, crisped up in a pan with a little margarine.",
-                        "Use 1/3 can Spam for FF Soup and 2/3 can for La Económica. One can, two meals.",
+                        // Vietnamese
+                        "Trung Hap Hanh La (4 servings, 8 min): Steamed savory egg custard with 1/3 pack eggs, fish sauce, pepper, and 1/3 bunch scallions.",
+                        "Mi Tom Trung (6 min): Instant noodles in sour-spicy broth with 2/3 pack eggs poached soft, 1/3 bunch scallions, chili, and lime.",
+                        "Dau Hu Sot Ca Chua (10 min): Cheap fried tofu simmered in crushed tomato, fish sauce, and 1/3 bunch scallions over hot rice.",
+                        // English / Western
+                        "Scallion Egg Drop Soup (4 servings, 6 min): Simmered broth with 1/3 pack beaten eggs swirled into ribbons and 1/3 bunch scallions.",
+                        "Crispy Ramen Omelet (8 min): Drained instant noodles tossed with seasoning, 2/3 pack eggs, and 1/3 bunch scallions, pan-fried golden.",
+                        "Charred Scallion Toast (5 min): 1/3 bunch scallions seared in oil with salt and pepper on cheap toasted bread.",
+                        // Japanese
+                        "Tamago-toji Soup (4 servings, 6 min): Light soy-dashi broth thickened with 1/3 pack softly ribboned eggs and 1/3 bunch negi scallions.",
+                        "Tsukimi Ramen (6 min): Instant ramen in hot broth topped with 2/3 pack soft-poached eggs and 2/3 bunch sliced negi scallions.",
+                        "Negi Dare Rice (3 min): 1/3 bunch minced negi mixed with shoyu and oil over hot plain rice.",
+                        "Natto Gohan (2 min): 1 mini box natto whipped with its tare and karashi packets over hot rice with negi.",
+                        // Indian
+                        "Anda Bhurji (4 servings, 8 min): Spiced scrambled eggs cooked with 1/3 pack eggs, chili, turmeric, and 1/3 bunch spring onions.",
+                        "Egg Masala Maggi (10 min): Masala instant noodles tossed with 2/3 pack scrambled eggs, packet spice, and 1/3 bunch spring onions.",
+                        "Spring Onion Besan Chilla (8 min): Thin chickpea-flour crepe mixed with 1/3 bunch spring onions, turmeric, and chili.",
+                        "Tip: try '--vi' / '--en' / '--ja' / '--in' for one cuisine at a time.",
+                    ],
+                    // ── Recipe easter eggs (per cuisine) ──
+                    "--vi" => vec![
+                        "Trung Hap Hanh La (4 servings, 8 min): Steamed savory egg custard with 1/3 pack eggs, fish sauce, pepper, and 1/3 bunch scallions.",
+                        "Mi Tom Trung (6 min): Instant noodles in sour-spicy broth with 2/3 pack eggs poached soft, 1/3 bunch scallions, chili, and lime.",
+                        "Dau Hu Sot Ca Chua (10 min): Cheap fried tofu simmered in crushed tomato, fish sauce, and 1/3 bunch scallions over hot rice.",
+                        "Use 1/3 eggs for Trung Hap Hanh La and 2/3 for Mi Tom Trung; split scallions 1/3 each across all three dishes.",
+                    ],
+                    "--en" => vec![
+                        "Scallion Egg Drop Soup (4 servings, 6 min): Simmered broth with 1/3 pack beaten eggs swirled into ribbons and 1/3 bunch scallions.",
+                        "Crispy Ramen Omelet (8 min): Drained instant noodles tossed with seasoning, 2/3 pack eggs, and 1/3 bunch scallions, pan-fried golden.",
+                        "Charred Scallion Toast (5 min): 1/3 bunch scallions seared in oil with salt and pepper on cheap toasted bread.",
+                        "Use 1/3 eggs for Scallion Egg Drop Soup and 2/3 for Crispy Ramen Omelet; split scallions 1/3 each across all three dishes.",
+                    ],
+                    "--ja" => vec![
+                        "Tamago-toji Soup (4 servings, 6 min): Light soy-dashi broth thickened with 1/3 pack softly ribboned eggs and 1/3 bunch negi scallions.",
+                        "Tsukimi Ramen (6 min): Instant ramen in hot broth topped with 2/3 pack soft-poached eggs and 2/3 bunch sliced negi scallions.",
+                        "Negi Dare Rice (3 min): 1/3 bunch minced negi mixed with shoyu and oil over hot plain rice.",
+                        "Natto Gohan (2 min): 1 mini box natto whipped with its tare and karashi packets over hot rice with negi.",
+                        "Use 1/3 eggs for Tamago-toji Soup and 2/3 for Tsukimi Ramen; split negi 1/3 each across the first three dishes; use 1 of 3 natto boxes per bowl.",
+                    ],
+                    "--in" => vec![
+                        "Anda Bhurji (4 servings, 8 min): Spiced scrambled eggs cooked with 1/3 pack eggs, chili, turmeric, and 1/3 bunch spring onions.",
+                        "Egg Masala Maggi (10 min): Masala instant noodles tossed with 2/3 pack scrambled eggs, packet spice, and 1/3 bunch spring onions.",
+                        "Spring Onion Besan Chilla (8 min): Thin chickpea-flour crepe mixed with 1/3 bunch spring onions, turmeric, and chili.",
+                        "Use 1/3 eggs for Anda Bhurji and 2/3 for Egg Masala Maggi; split spring onions 1/3 each across all three dishes.",
                     ],
                     "--im-tired" => vec![
                         "Save your work, commit your changes, and call it a day.",
@@ -949,6 +973,7 @@ impl Palette {
             },
             PaletteAction::SaveAll
             | PaletteAction::Quit
+            | PaletteAction::Discard             // ← NEW
             | PaletteAction::CopyTerm
             | PaletteAction::CopyLsp
             | PaletteAction::New(_)
@@ -983,4 +1008,606 @@ impl Palette {
             PaletteAction::Empty => ("Type something.".to_string(), true),
         }
     }
+}
+
+// ==========================================
+// FRIENDLY COMMAND HELP (for the help modal)
+// ==========================================
+
+struct CmdDoc {
+    name: &'static str,
+    aliases: &'static [&'static str],
+    lines: &'static [&'static str],
+}
+
+const CMD_DOCS: &[CmdDoc] = &[
+    CmdDoc {
+        name: "copy",
+        aliases: &["copy", "\"+y"],
+        lines: &[
+            "Put text on your clipboard.",
+            "",
+            "WHAT IT DOES",
+            "  Copy takes some words from your file and puts them on a",
+            "  little invisible shelf called the clipboard. Later you",
+            "  can bring them back with 'paste'.",
+            "",
+            "HOW TO USE IT",
+            "  copy         copy the whole file",
+            "  copy 5       copy just line 5",
+            "  copy 5-10    copy lines 5 through 10",
+            "",
+            "EXAMPLE",
+            "  Want lines 3-7 for later? Type 'copy 3-7'.",
+            "  Now they're on the shelf. Use 'paste' to bring them back.",
+        ],
+    },
+    CmdDoc {
+        name: "cut",
+        aliases: &["cut", ":cut"],
+        lines: &[
+            "Copy text AND remove it. Like 'move' for words.",
+            "",
+            "WHAT IT DOES",
+            "  Cut is copy + delete together. The text lands on the shelf",
+            "  and the original disappears. Use it to move things around.",
+            "",
+            "HOW TO USE IT",
+            "  cut 5-10     cut lines 5 through 10",
+            "  cut 5        cut just line 5",
+            "  cut all      cut the whole file",
+            "",
+            "EXAMPLE",
+            "  Moving lines 2-4 to the end? 'cut 2-4' removes them,",
+            "  then 'paste' puts them wherever you are.",
+        ],
+    },
+    CmdDoc {
+        name: "del",
+        aliases: &["del", ":del"],
+        lines: &[
+            "Delete lines from your file. Poof, gone.",
+            "",
+            "WHAT IT DOES",
+            "  Deletes lines without copying them anywhere. Just removes",
+            "  them. No take-backs (unless you undo with Ctrl+Z).",
+            "",
+            "HOW TO USE IT",
+            "  del 5        delete just line 5",
+            "  del 5-10     delete lines 5 through 10",
+            "  del all      delete everything (leaves one empty line)",
+            "",
+            "EXAMPLE",
+            "  Want to start fresh? 'del all' clears the whole file.",
+        ],
+    },
+    CmdDoc {
+        name: "paste",
+        aliases: &["paste", "\"+p"],
+        lines: &[
+            "Bring words off the clipboard into your file.",
+            "",
+            "WHAT IT DOES",
+            "  Paste takes whatever is on the clipboard (the shelf) and",
+            "  puts it into your file at the cursor.",
+            "",
+            "HOW TO USE IT",
+            "  paste               insert clipboard at cursor",
+            "  paste 5-10          replace lines 5-10 with clipboard",
+            "  paste 5-10 <code>   replace lines 5-10 with <code>",
+            "",
+            "EXAMPLE",
+            "  Replace lines 1-3 with a single line? 'paste 1-3 <hello>'.",
+            "  (The angle brackets mark the text so spaces work.)",
+        ],
+    },
+    CmdDoc {
+        name: "save",
+        aliases: &["save", ":w", "-s", "--save"],
+        lines: &[
+            "Save your work to disk so you don't lose it.",
+            "",
+            "WHAT IT DOES",
+            "  Writes your current file back to disk. If you don't save,",
+            "  changes stay in memory — auto-saved on file switch, and",
+            "  always preserved across quit via the recovery snapshot.",
+            "",
+            "HOW TO USE IT",
+            "  :w              save the current file",
+            "  :w newname.rs   save as a different file",
+            "  Ctrl+S          same as :w (keybind, faster)",
+            "",
+            "EXAMPLE",
+            "  Just hit Ctrl+S. That's it.",
+        ],
+    },
+    CmdDoc {
+        name: "save-all",
+        aliases: &["wa", ":wa", "-sa", "--save-all"],
+        lines: &[
+            "Save every file you've changed, all at once.",
+            "",
+            "WHAT IT DOES",
+            "  Goes through all your open buffers and writes out the ones",
+            "  that have unsaved changes. Files you haven't touched are",
+            "  skipped.",
+            "",
+            "HOW TO USE IT",
+            "  wa             save all dirty buffers",
+            "  :wa            same",
+            "",
+            "EXAMPLE",
+            "  Edited three files? 'wa' saves them all in one go.",
+        ],
+    },
+    CmdDoc {
+        name: "quit",
+        aliases: &["quit", ":q!", "q!", "-l", "quit!", ":q", "q"],
+        lines: &[
+            "Quit ELIDE. Unsaved work is preserved in a snapshot.",
+            "",
+            "WHAT IT DOES",
+            "  Quits the editor. If the current file has unsaved changes,",
+            "  they're written to a recovery snapshot. Next time you open",
+            "  that file, you'll see a '♻ Recovered' message and your",
+            "  edits are back — nothing is lost by quitting.",
+            "",
+            "HOW TO USE IT",
+            "  q / :q / :q! / q!  quit (recovery snapshot preserved)",
+            "  :discard / q!!     quit and discard (clears recovery)",
+            "  :w then q          save to disk, then quit",
+            "",
+            "EXAMPLE",
+            "  Made edits, forgot to save, quit anyway? Reopen the file",
+            "  and your work is still there — recovered from the snapshot.",
+        ],
+    },
+    CmdDoc {
+        name: "discard",
+        aliases: &["discard", ":discard", "q!!", ":q!!"],
+        lines: &[
+            "Quit AND throw away unsaved changes.",
+            "",
+            "WHAT IT DOES",
+            "  Same as 'q' but also clears the recovery snapshot. Use",
+            "  this when you want to abort edits and go back to what's",
+            "  on disk.",
+            "",
+            "HOW TO USE IT",
+            "  :discard      quit, discard recovery",
+            "  q!!           same",
+            "",
+            "EXAMPLE",
+            "  Made a mess of things and want to start over from disk?",
+            "  ':discard' — next open shows the disk version, no recovery.",
+        ],
+    },
+    CmdDoc {
+        name: "goto",
+        aliases: &["goto", "g"],
+        lines: &[
+            "Jump straight to a specific line in your file.",
+            "",
+            "WHAT IT DOES",
+            "  Moves the cursor to the line number you give it. Great",
+            "  for chasing down compiler errors — they always tell you",
+            "  the line.",
+            "",
+            "HOW TO USE IT",
+            "  :42            jump to line 42 (shortcut)",
+            "  goto 42        jump to line 42",
+            "  g 42           same",
+            "",
+            "EXAMPLE",
+            "  Compiler says 'src/main.rs:145'. Type ':145'. Boom,",
+            "  you're there.",
+        ],
+    },
+    CmdDoc {
+        name: "new",
+        aliases: &["new"],
+        lines: &[
+            "Make a brand-new empty file.",
+            "",
+            "WHAT IT DOES",
+            "  Creates a new file and opens it. If a file with that name",
+            "  already exists, it opens that instead (like 'code').",
+            "",
+            "HOW TO USE IT",
+            "  new hello.rs   create hello.rs and open it",
+            "  new notes.txt  create notes.txt",
+            "",
+            "EXAMPLE",
+            "  Starting a new project? 'new main.rs' starts you off.",
+        ],
+    },
+    CmdDoc {
+        name: "code",
+        aliases: &["code", "switch"],
+        lines: &[
+            "Open a file (existing or new).",
+            "",
+            "WHAT IT DOES",
+            "  Loads a file into the editor. If it's already open, you",
+            "  switch back to it — your cursor position is preserved",
+            "  in the buffer cache.",
+            "",
+            "HOW TO USE IT",
+            "  code main.rs         open main.rs",
+            "  code src/lib.rs      open src/lib.rs",
+            "  switch main.rs       same as code",
+            "",
+            "EXAMPLE",
+            "  Bouncing between 'main.rs' and 'lib.rs'?",
+            "  'code main.rs', then 'code lib.rs'. Or Ctrl+P for fuzzy.",
+        ],
+    },
+    CmdDoc {
+        name: "search",
+        aliases: &["search", "/"],
+        lines: &[
+            "Find text in your file.",
+            "",
+            "WHAT IT DOES",
+            "  Looks for the exact text you type — case-sensitive — and",
+            "  jumps the cursor to the first matching line.",
+            "",
+            "HOW TO USE IT",
+            "  search hello    find 'hello'",
+            "  / hello         same",
+            "",
+            "EXAMPLE",
+            "  Looking for a function? 'search parse_file'.",
+        ],
+    },
+    CmdDoc {
+        name: "tree",
+        aliases: &["tree", "workspace", ":tree", ":files"],
+        lines: &[
+            "Open or close the file tree on the left side.",
+            "",
+            "WHAT IT DOES",
+            "  Toggles the file tree sidebar. In the tree you can:",
+            "    Up/Down   move around",
+            "    Enter     open a file, or expand a folder",
+            "    Backspace go up to the parent folder",
+            "",
+            "HOW TO USE IT",
+            "  tree           toggle the tree",
+            "  Alt+E          same (keybind)",
+            "",
+            "EXAMPLE",
+            "  Can't see your files? 'tree' opens the sidebar.",
+        ],
+    },
+    CmdDoc {
+        name: "colorscheme",
+        aliases: &["colorscheme", "theme", ":colorscheme", ":theme"],
+        lines: &[
+            "Change the colors of the whole app.",
+            "",
+            "WHAT IT DOES",
+            "  Switches between built-in palettes. Each palette changes",
+            "  the background, text, syntax colors, and everything else.",
+            "",
+            "HOW TO USE IT",
+            "  colorscheme                   list all available",
+            "  colorscheme stillness         switch to Stillness",
+            "  colorscheme hakugyokurou      switch to Hakugyokurou",
+            "",
+            "EXAMPLE",
+            "  Too bright? 'colorscheme stillness' for a calmer palette.",
+        ],
+    },
+    CmdDoc {
+        name: "funcs",
+        aliases: &[":funcs"],
+        lines: &[
+            "List every function in your current file.",
+            "",
+            "WHAT IT DOES",
+            "  Scans the file and shows every function (or procedure,",
+            "  for Ada). Language-aware — works for Rust, Python, Go,",
+            "  Ada, and a few others.",
+            "",
+            "HOW TO USE IT",
+            "  :funcs         show the list",
+            "",
+            "EXAMPLE",
+            "  Want a map of your code? ':funcs' gives you one.",
+        ],
+    },
+    CmdDoc {
+        name: "lsp",
+        aliases: &["lsp"],
+        lines: &[
+            "Start a language server for smart IDE features.",
+            "",
+            "WHAT IT DOES",
+            "  Spawns an LSP server — a helper process that reads your",
+            "  code and reports errors, warnings, and hints. ELIDE shows",
+            "  them in the LSP pane (Alt+L).",
+            "",
+            "HOW TO USE IT",
+            "  lsp rust-analyzer    Rust",
+            "  lsp pylsp            Python",
+            "  lsp gopls            Go",
+            "",
+            "EXAMPLE",
+            "  Writing Rust? 'lsp rust-analyzer' and errors show up as",
+            "  you type.",
+        ],
+    },
+    CmdDoc {
+        name: "sh",
+        aliases: &["sh", "!#"],
+        lines: &[
+            "Run a shell command and show the output.",
+            "",
+            "WHAT IT DOES",
+            "  Runs your command through the system shell, captures",
+            "  stdout and stderr, and prints them to the terminal pane.",
+            "  Great for build/test commands.",
+            "",
+            "HOW TO USE IT",
+            "  sh cargo check        run cargo check",
+            "  sh ls -la             list files",
+            "  !# cargo test         same as sh",
+            "",
+            "EXAMPLE",
+            "  Want to test your code? 'sh cargo test'.",
+        ],
+    },
+    CmdDoc {
+        name: "acel",
+        aliases: &["acel", "/!"],
+        lines: &[
+            "Run an interactive command inside ELIDE.",
+            "",
+            "WHAT IT DOES",
+            "  Pauses the TUI, runs your command with full terminal",
+            "  access (for things like vim, htop, python REPL), then",
+            "  restores ELIDE when you press Enter to come back.",
+            "",
+            "HOW TO USE IT",
+            "  acel htop        run htop interactively",
+            "  acel vim foo.rs  edit with vim",
+            "  acel python      open a Python REPL",
+            "",
+            "EXAMPLE",
+            "  Need htop for a sec? 'acel htop'. Press Enter when done.",
+        ],
+    },
+    CmdDoc {
+        name: "copy-term",
+        aliases: &["copy term", "copy log"],
+        lines: &[
+            "Copy the terminal output to your clipboard.",
+            "",
+            "WHAT IT DOES",
+            "  Grabs everything in the terminal pane — all the command",
+            "  outputs you've seen — and puts it on the clipboard.",
+            "",
+            "HOW TO USE IT",
+            "  copy term      copy the full terminal history",
+            "",
+            "EXAMPLE",
+            "  Want to share build errors? 'copy term' then paste.",
+        ],
+    },
+    CmdDoc {
+        name: "copy-lsp",
+        aliases: &["copy lsp"],
+        lines: &[
+            "Copy the LSP diagnostics to your clipboard.",
+            "",
+            "WHAT IT DOES",
+            "  Grabs all the current errors/warnings from the LSP pane",
+            "  and puts them on the clipboard, one per line.",
+            "",
+            "HOW TO USE IT",
+            "  copy lsp       copy all diagnostics",
+            "",
+            "EXAMPLE",
+            "  Ask a friend for help? 'copy lsp' then paste the errors.",
+        ],
+    },
+    CmdDoc {
+        name: "info",
+        aliases: &["info", "-i", "--info"],
+        lines: &[
+            "Show information about your current file.",
+            "",
+            "WHAT IT DOES",
+            "  Prints file name, line count, cursor position, and OS.",
+            "  Handy when you want a quick overview.",
+            "",
+            "HOW TO USE IT",
+            "  info           show file info",
+            "  -i             same",
+            "",
+            "EXAMPLE",
+            "  'How many lines is this file?' — 'info' tells you.",
+        ],
+    },
+    CmdDoc {
+        name: "help",
+        aliases: &["help", "?", "-h", "-?", "--help", ":help", ":h"],
+        lines: &[
+            "Show the help modal.",
+            "",
+            "WHAT IT DOES",
+            "  Without arguments, shows a list of every command and",
+            "  keybind. With a command name, shows a friendly detailed",
+            "  explanation of that specific command.",
+            "",
+            "HOW TO USE IT",
+            "  help             list all commands",
+            "  help copy        detailed help for 'copy'",
+            "  help paste       detailed help for 'paste'",
+            "",
+            "EXAMPLE",
+            "  Forgot how paste works? 'help paste'.",
+        ],
+    },
+    CmdDoc {
+        name: "bro",
+        aliases: &["bro", "-bro!", "-bro"],
+        lines: &[
+            "Recovery station — a game recommendation and a break idea.",
+            "",
+            "WHAT IT DOES",
+            "  Randomly picks a game to relax with and a small self-care",
+            "  task (drink water, stretch, look at the sky). For when",
+            "  you're stuck and need to step away.",
+            "",
+            "HOW TO USE IT",
+            "  bro            pick a game and a quest",
+            "",
+            "EXAMPLE",
+            "  Nothing's compiling? 'bro'. Take five.",
+        ],
+    },
+    CmdDoc {
+        name: "--im-*",
+        aliases: &[
+            "--im-stuck", "--im-bored", "--im-tired", "--im-stressed",
+            "--im-burntout", "--im-confused", "--im-angry", "--im-lonely",
+        ],
+        lines: &[
+            "Gentle advice from ELIDE, tailored to how you're feeling.",
+            "",
+            "WHAT IT DOES",
+            "  Each --im-* command gives you a short supportive message.",
+            "  For rough days, tired sessions, or when you just need to",
+            "  hear it's okay to take a break.",
+            "",
+            "HOW TO USE IT",
+            "  --im-stuck      advice when stuck on a bug",
+            "  --im-tired      reminder to take a break",
+            "  --im-stressed   breathing exercises",
+            "  --im-burntout   permission to stop for today",
+            "  --im-confused   step-by-step debugging tips",
+            "  --im-angry      calm down advice",
+            "  --im-lonely     talk to someone advice",
+            "  --im-bored      'try something new' ideas",
+            "  --im-hungry     food ideas (all cuisines — see 'help --vi' etc.)",
+            "",
+            "EXAMPLE",
+            "  Rough day? '--im-tired'.",
+        ],
+    },
+    CmdDoc {
+        name: "--im-hungry",
+        aliases: &["--im-hungry"],
+        lines: &[
+            "Food ideas from every cuisine — recipes using basic ingredients.",
+            "",
+            "WHAT IT DOES",
+            "  Shows a random dish from the combined recipe pool: eggs,",
+            "  instant noodles, scallions, plus a couple of staples.",
+            "  Each recipe says the time and the servings.",
+            "",
+            "HOW TO USE IT",
+            "  --im-hungry       random dish from all cuisines",
+            "  --vi              just Vietnamese dishes",
+            "  --en              just English/Western dishes",
+            "  --ja              just Japanese dishes",
+            "  --in              just Indian dishes",
+            "",
+            "EXAMPLE",
+            "  Don't know what to cook? '--im-hungry' picks one.",
+        ],
+    },
+    CmdDoc {
+        name: "recipes",
+        aliases: &["--vi", "--en", "--ja", "--in"],
+        lines: &[
+            "Cheap recipe ideas from different cultures.",
+            "",
+            "WHAT IT DOES",
+            "  Each --xx code gives you 3-4 dishes using the same basic",
+            "  ingredients (eggs, instant noodles, scallions) so you can",
+            "  buy once and cook different meals.",
+            "",
+            "HOW TO USE IT",
+            "  --vi      Vietnamese dishes (Trung Hap Hanh La, Mi Tom Trung, …)",
+            "  --en      English / Western (Scallion Egg Drop Soup, …)",
+            "  --ja      Japanese (Tamago-toji Soup, Tsukimi Ramen, Natto Gohan)",
+            "  --in      Indian (Anda Bhurji, Egg Masala Maggi, Besan Chilla)",
+            "  --im-hungry  all of the above, one random pick",
+            "",
+            "EXAMPLE",
+            "  What's for dinner? '--ja' shows Japanese options.",
+        ],
+    },
+];
+
+/// Look up a command's help lines by name or alias. Falls back to an
+/// "I don't know" message for unknown names.
+pub fn command_help_lines(name: &str) -> Vec<String> {
+    let low = name.trim().to_lowercase();
+    for doc in CMD_DOCS {
+        if doc.aliases.iter().any(|a| a.eq_ignore_ascii_case(&low)) {
+            let mut out = Vec::with_capacity(doc.lines.len() + 4);
+            out.push(format!("{} — see below for details.", doc.name));
+            out.push(String::new());
+            out.extend(doc.lines.iter().map(|s| s.to_string()));
+            out.push(String::new());
+            out.push("Esc to close · Alt+T then 'help' for the full list.".to_string());
+            return out;
+        }
+    }
+    vec![
+        format!("I don't know '{}'.", name),
+        String::new(),
+        "Type 'help' to see all commands.".to_string(),
+        "Try 'help copy', 'help paste', 'help search' for examples.".to_string(),
+    ]
+}
+
+/// The full list shown when the user types `help` with no argument.
+pub fn help_list_lines() -> Vec<String> {
+    vec![
+        "COMMANDS".to_string(),
+        "  save / :w / -s               Save current file".to_string(),
+        "  wa / :wa / -sa               Save all dirty files".to_string(),
+        "  q / :q / :q! / q! / -l       Quit (unsaved work preserved)".to_string(),
+        "  :discard / q!!               Quit and discard unsaved work".to_string(),
+        "  :42 / goto / g <n>           Jump to line n".to_string(),
+        "  new <file>                   Create or open file".to_string(),
+        "  code / switch <file>         Open file".to_string(),
+        "  search / / <term>            Find text".to_string(),
+        "  tree / :tree                 Toggle file tree".to_string(),
+        "  colorscheme <name>           Switch theme".to_string(),
+        "  :funcs                       List functions".to_string(),
+        "  copy [a-b]                   Copy to clipboard".to_string(),
+        "  cut a-b / all                Cut to clipboard".to_string(),
+        "  del a-b / all                Delete lines".to_string(),
+        "  paste [a-b]                  Paste or replace".to_string(),
+        "  paste a-b <code>             Replace lines with code".to_string(),
+        "  copy term / copy lsp         Copy terminal or LSP".to_string(),
+        "  lsp <cmd>                    Start LSP server".to_string(),
+        "  sh / !# <cmd>                Run shell command".to_string(),
+        "  acel / /! <cmd>              Run interactive command".to_string(),
+        "  info / -i                    File info".to_string(),
+        "  help                         This list".to_string(),
+        "  bro                          Recovery advice".to_string(),
+        "  --im-*                       Support + recipes (--im-hungry = food)".to_string(),
+        "  --vi / --en / --ja / --in    Recipes by cuisine".to_string(),
+        String::new(),
+        "KEYBINDS".to_string(),
+        "  Alt+T                        Toggle palette".to_string(),
+        "  Alt+E                        Toggle file tree".to_string(),
+        "  Alt+L                        Toggle LSP pane".to_string(),
+        "  Ctrl+S                       Save current file".to_string(),
+        "  Ctrl+P                       Quick file switcher".to_string(),
+        "  Ctrl+Z / Ctrl+Y              Undo / redo".to_string(),
+        "  Shift+Up / Shift+Down        Command history".to_string(),
+        "  End                          Jump to newest command".to_string(),
+        "  PageUp / PageDown            Scroll terminal".to_string(),
+        "  Esc                          Close this overlay".to_string(),
+        String::new(),
+        "Type 'help <command>' for details — e.g. 'help copy', 'help paste', 'help search'.".to_string(),
+    ]
 }

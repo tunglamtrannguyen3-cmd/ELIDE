@@ -371,16 +371,22 @@ mod tests {
 
     #[test]
     fn test_theme_from_input() {
-        assert_eq!(Theme::from_input("stillness"), Theme::Stillness);
-        assert_eq!(Theme::from_input("STILLNESS"), Theme::Stillness);
-        assert_eq!(Theme::from_input("  still  "), Theme::Stillness);
-        assert_eq!(Theme::from_input("minimal"), Theme::Stillness);
-        assert_eq!(Theme::from_input("mono"), Theme::Stillness);
+        // Known stillness aliases → Some(Stillness)
+        assert_eq!(Theme::from_input("stillness"), Some(Theme::Stillness));
+        assert_eq!(Theme::from_input("STILLNESS"), Some(Theme::Stillness));
+        assert_eq!(Theme::from_input("  still  "), Some(Theme::Stillness));
+        assert_eq!(Theme::from_input("minimal"), Some(Theme::Stillness));
+        assert_eq!(Theme::from_input("mono"), Some(Theme::Stillness));
 
-        assert_eq!(Theme::from_input("hakugyokurou"), Theme::Hakugyokurou);
-        assert_eq!(Theme::from_input("touhou"), Theme::Hakugyokurou);
-        assert_eq!(Theme::from_input(""), Theme::Hakugyokurou);
-        assert_eq!(Theme::from_input("unknown"), Theme::Hakugyokurou);
+        // Known hakugyokurou aliases → Some(Hakugyokurou)
+        assert_eq!(Theme::from_input("hakugyokurou"), Some(Theme::Hakugyokurou));
+        assert_eq!(Theme::from_input("touhou"), Some(Theme::Hakugyokurou));
+        assert_eq!(Theme::from_input(""), Some(Theme::Hakugyokurou));
+
+        // Unknown → None. This is what makes `colorscheme stillnes` (typo)
+        // show an error instead of silently falling back to Hakugyokurou.
+        assert_eq!(Theme::from_input("unknown"), None);
+        assert_eq!(Theme::from_input("typo"), None);
     }
 
     #[test]
