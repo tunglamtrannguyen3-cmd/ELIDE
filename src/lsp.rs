@@ -194,7 +194,9 @@ impl LspClient {
         });
         writer.send(init_req)?;
 
-        // --- STEP 2: Wait for initialization response with a 5-second timeout ---
+        // --- STEP 2: Wait for initialization response with a 30-second timeout ---
+        // Was 5s — too tight for rust-analyzer on real projects. clangd is fast
+        // but the extra headroom costs nothing and prevents false timeouts.
         let mut reader = BufReader::new(stdout);
         let init_future = async {
             loop {
@@ -208,9 +210,9 @@ impl LspClient {
             Ok::<(), anyhow::Error>(())
         };
 
-        tokio::time::timeout(Duration::from_secs(5), init_future)
+        tokio::time::timeout(Duration::from_secs(30), init_future)
             .await
-            .map_err(|_| anyhow!("LSP initialization timed out after 5 seconds"))??;
+            .map_err(|_| anyhow!("LSP initialization timed out after 30 seconds"))??;
 
         // --- STEP 3: Send initialized notification ---
         let initialized_notif = json!({
@@ -220,13 +222,20 @@ impl LspClient {
         });
         writer.send(initialized_notif)?;
 
-        // --- STEP 3.5: Automatically open all matching workspace files and track URIs ---
+        // --- STEP 3.5: Automatically open all matching workspace files ---
+        //
+        // The handle is captured and awaited below. Without awaiting, the
+        // walker and main.rs's buffer-sync didChange race in the writer's
+        // FIFO channel — clangd may see didChange before didOpen (ignored,
+        // since didChange on an unopened file is a protocol error) and end
+        // up with the stale disk content. That was the "Nominal" pane bug
+        // when the buffer had unsaved edits.
         let workspace_path = std::path::PathBuf::from(workspace_dir);
         let target_lang = active_lang.clone();
         let writer_clone = writer.clone();
         let opened_uris_clone = Arc::clone(&self.opened_uris);
 
-        tokio::spawn(async move {
+        let walker_handle = tokio::spawn(async move {
             let walker = ignore::WalkBuilder::new(&workspace_path)
                 .hidden(true)
                 .git_ignore(true)
@@ -266,10 +275,11 @@ impl LspClient {
             }
         });
 
+        // Await — everything queued after this point (main.rs buffer sync,
+        // user edits) lands after the walker's didOpens in the FIFO.
+        let _ = walker_handle.await;
+
         // --- STEP 4: Start background diagnostic listener ---
-        // NOTE: previously this used `while let Ok(...)` which silently exited on
-        // stream error, leaving the LSP pane stale with no indication of failure.
-        // Now we surface errors via a `__lsp_error__` sentinel diagnostic.
         tokio::spawn(async move {
             loop {
                 match read_lsp_message(&mut reader).await {
@@ -318,7 +328,6 @@ impl LspClient {
                         }
                     }
                     Err(e) => {
-                        // Surface stream failure to the UI so it isn't invisible.
                         let _ = diag_tx.send((
                             "__lsp_error__".to_string(),
                             vec![Diagnostic {
@@ -601,6 +610,94 @@ pub fn get_language_id(filename: &str) -> &'static str {
     }
 }
 
+/// Default LSP server command for a given language ID.
+///
+/// Returns `None` for languages that have no well-known default server —
+/// those require a manual `lsp <cmd>` since we don't know what binary to
+/// spawn. The value is a shell-ish command string that gets tokenized by
+/// `parse_cli_tokens` (so args like `--stdio` work).
+///
+/// This is used by `auto_lsp_if_needed` in main.rs: when a file is opened
+/// whose language has no LSP running, the corresponding server gets
+/// started automatically. If the binary isn't installed, `init_workspace`
+/// returns a clear error so the user can install it or specify a custom
+/// command with `lsp <cmd>`.
+pub fn default_lsp_for(language: &str) -> Option<&'static str> {
+    match language {
+        // ── Mainstream systems languages ──────────────────────────
+        "rust" => Some("rust-analyzer"),
+        "c" | "cpp" | "objective-c" => Some("clangd"),
+        "go" => Some("gopls"),
+        "zig" => Some("zls"),
+        "java" => Some("jdtls"),
+        "kotlin" => Some("kotlin-language-server"),
+        "scala" => Some("metals"),
+        "swift" => Some("sourcekit-lsp"),
+        "csharp" => Some("omnisharp"),
+
+        // ── Scripting languages ───────────────────────────────────
+        "python" => Some("pylsp"),
+        "ruby" => Some("solargraph stdio"),
+        "php" => Some("intelephense --stdio"),
+        "perl" => Some("perlnavigator"),
+        "lua" => Some("lua-language-server"),
+        "bash" => Some("bash-language-server start"),
+        "powershell" => Some("powershell-editor-services"),
+        "tcl" => Some("tcl-language-server"),
+
+        // ── Web / JS family ───────────────────────────────────────
+        "javascript" | "typescript" => Some("typescript-language-server --stdio"),
+        "html" => Some("vscode-html-language-server --stdio"),
+        "css" | "scss" | "less" => Some("vscode-css-language-server --stdio"),
+        "json" | "jsonc" => Some("vscode-json-language-server --stdio"),
+        "yaml" | "yml" => Some("yaml-language-server --stdio"),
+        "vue" => Some("vue-language-server --stdio"),
+        "svelte" => Some("svelteserver --stdio"),
+        "astro" => Some("astro-ls --stdio"),
+        "graphql" | "gql" => Some("graphql-lsp server --stdio"),
+
+        // ── Config / infra ────────────────────────────────────────
+        "nix" => Some("nil"),
+        "terraform" | "tf" => Some("terraform-ls serve"),
+        "dockerfile" => Some("docker-langserver --stdio"),
+        "cmake" => Some("cmake-language-server"),
+        "sql" => Some("sql-language-server up --method stdio"),
+
+        // ── Functional / niche ────────────────────────────────────
+        "haskell" => Some("haskell-language-server-wrapper"),
+        "ocaml" => Some("ocamllsp"),
+        "elixir" => Some("elixir-ls"),
+        "erlang" => Some("erlang_ls"),
+        "clojure" => Some("clojure-lsp"),
+        "gleam" => Some("gleam lsp"),
+        "elm" => Some("elm-language-server"),
+        "purescript" => Some("purescript-language-server --stdio"),
+        "reasonml" => Some("reason-language-server"),
+        "crystal" => Some("crystal-lang-server"),
+        "nim" => Some("nimlsp"),
+        "d" => Some("serve-d"),
+        "v" => Some("vls"),
+        "ada" => Some("ada_language_server"),
+        "solidity" => Some("solidity-language-server"),
+        "odin" => Some("odinls"),
+        "haxe" => Some("haxe-language-server"),
+
+        // ── Docs / markup ─────────────────────────────────────────
+        "markdown" => Some("marksman server"),
+        "latex" => Some("texlab"),
+        "restructuredtext" => Some("esbonio"),
+        "asciidoc" => Some("asciidoctor-ls"),
+
+        // ── No default (manual `lsp <cmd>` required) ──────────────
+        // assembly, gdscript, glsl, hlsl, wgsl, shader, brres/gsh,
+        // unity-shader, graphics-resource, protobuf, csv, tsv, org,
+        // diff, fortran, cobol, pascal, chapel, idris, agda, forth,
+        // scheme, common-lisp, raku, smalltalk, vala, dotenv, ini,
+        // xml, wit, move, r (needs special invocation), julia (same)
+        _ => None,
+    }
+}
+
 /// Helper to split command strings while respecting quoted sentences and paths
 fn parse_cli_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
@@ -661,5 +758,18 @@ mod tests {
     fn test_get_file_uri() {
         let uri = get_file_uri("Cargo.toml");
         assert!(uri.starts_with("file://"));
+    }
+
+    #[test]
+    fn test_default_lsp_for() {
+        assert_eq!(default_lsp_for("rust"), Some("rust-analyzer"));
+        assert_eq!(default_lsp_for("c"), Some("clangd"));
+        assert_eq!(default_lsp_for("cpp"), Some("clangd"));
+        assert_eq!(default_lsp_for("python"), Some("pylsp"));
+        assert_eq!(default_lsp_for("go"), Some("gopls"));
+        assert_eq!(default_lsp_for("javascript"), Some("typescript-language-server --stdio"));
+        assert_eq!(default_lsp_for("typescript"), Some("typescript-language-server --stdio"));
+        assert_eq!(default_lsp_for("plaintext"), None);
+        assert_eq!(default_lsp_for("unknown_lang"), None);
     }
 }

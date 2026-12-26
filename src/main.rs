@@ -250,7 +250,6 @@ struct AppState {
     file_finder_query: String,
     file_finder_selected: usize,
     file_finder_candidates: Vec<PathBuf>,
-    // ── Help modal ──────────────────────────────────────────────
     show_help: bool,
     help_command: Option<String>,
     help_scroll: usize,
@@ -380,7 +379,87 @@ impl AppState {
         }
     }
 
-    fn open_buffered_file(&mut self, path_str: &str) -> Result<()> {
+    /// Auto-start the appropriate LSP when a file is opened whose language
+    /// has no LSP running. Guarantees at most one LSP process runs at a
+    /// time:
+    ///   - Same language already running → no-op
+    ///   - Different language running → push a hint, don't disrupt
+    ///   - No LSP running + known default → start
+    /// Manual `lsp <cmd>` always works as an explicit override — it shuts
+    /// down the current LSP (via init_workspace's built-in teardown) and
+    /// starts the new one.
+    async fn auto_lsp_if_needed(
+        &mut self,
+        diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) {
+        let Some(filename) = self.editor.filename.clone() else {
+            return;
+        };
+        let file_lang = lsp::get_language_id(&filename);
+
+        // Only auto-start for the primary coding languages. Auto-starting
+        // marksman for a README or texlab for a .tex would be surprising.
+        if !matches!(
+            file_lang,
+            "rust" | "c" | "cpp" | "python" | "go" | "javascript" | "typescript"
+        ) {
+            return;
+        }
+
+        // LSP already running for this language — nothing to do.
+        if self.lsp_client.language_id == file_lang {
+            return;
+        }
+
+        // No known default LSP for this language — user must run `lsp <cmd>`
+        // manually (e.g. for a language not in default_lsp_for's table).
+        let Some(cmd) = lsp::default_lsp_for(file_lang) else {
+            return;
+        };
+
+        // A DIFFERENT LSP is running. Don't disrupt it — the user might
+        // still be working with it. Push a hint so they can run `lsp <cmd>`
+        // to explicitly switch (which shuts down the current LSP first).
+        if self.lsp_client.language_id != "plaintext" {
+            self.push_output(
+                format!(
+                    "💡 '{}' needs LSP '{}' (running: {}). Run 'lsp {}' to switch.",
+                    filename, cmd, self.lsp_client.language_id, cmd
+                ),
+                true,
+            );
+            return;
+        }
+
+        // No LSP running — auto-start the default one for this language.
+        let curr = self.file_tree.root.to_string_lossy().to_string();
+        match self
+            .lsp_client
+            .init_workspace(cmd, file_lang, &curr, diag_tx.clone())
+            .await
+        {
+            Ok(_) => {
+                self.show_lsp_pane = true;
+                // Sync the buffer so the LSP sees the editor content, not
+                // the disk version the workspace walker opened.
+                if let Some(ref f) = self.editor.filename {
+                    self.doc_version += 1;
+                    let text = self.editor.lines.join("\n");
+                    let _ = self.lsp_client.notify_change(f, self.doc_version, &text);
+                }
+                self.push_output(format!("🔗 LSP auto-started: {}", cmd), true);
+            }
+            Err(e) => {
+                self.push_output(format!("LSP auto-start ({}): {}", cmd, e), false);
+            }
+        }
+    }
+
+    async fn open_buffered_file(
+        &mut self,
+        path_str: &str,
+        diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) -> Result<()> {
         let canonical = Self::normalize_path(path_str);
 
         let same_as_current = match self.editor.filename.as_deref() {
@@ -403,10 +482,7 @@ impl AppState {
             self.doc_version += 1;
             let _ = self.lsp_client.open_file(&canonical, &text);
             let _ = self.lsp_client.notify_change(&canonical, self.doc_version, &text);
-            return Ok(());
-        }
-
-        if let Some(lines) = self.recovery.load_recovery_cache(&canonical) {
+        } else if let Some(lines) = self.recovery.load_recovery_cache(&canonical) {
             let (ending, trailing) = if let Ok(raw) = std::fs::read_to_string(&canonical) {
                 let e = if raw.contains("\r\n") { "\r\n".to_string() } else { "\n".to_string() };
                 let t = raw.ends_with('\n');
@@ -438,30 +514,35 @@ impl AppState {
             let text = self.editor.lines.join("\n");
             self.doc_version += 1;
             let _ = self.lsp_client.open_file(&canonical, &text);
-            return Ok(());
+        } else {
+            self.editor.open(&canonical)?;
+            let buf = BufferState {
+                lines: self.editor.lines.clone(),
+                dirty: self.editor.is_dirty,
+                line_ending: self.editor.line_ending.clone(),
+                trailing_newline: self.editor.trailing_newline,
+            };
+            self.buffer_cache.insert(canonical.clone(), buf);
+            self.editor.filename = Some(canonical.clone());
+
+            let text = self.editor.lines.join("\n");
+            self.doc_version += 1;
+            let _ = self.lsp_client.open_file(&canonical, &text);
+            let _ = self.lsp_client.notify_change(&canonical, self.doc_version, &text);
         }
 
-        self.editor.open(&canonical)?;
-        let buf = BufferState {
-            lines: self.editor.lines.clone(),
-            dirty: self.editor.is_dirty,
-            line_ending: self.editor.line_ending.clone(),
-            trailing_newline: self.editor.trailing_newline,
-        };
-        self.buffer_cache.insert(canonical.clone(), buf);
-        self.editor.filename = Some(canonical.clone());
-
-        let text = self.editor.lines.join("\n");
-        self.doc_version += 1;
-        let _ = self.lsp_client.open_file(&canonical, &text);
-        let _ = self.lsp_client.notify_change(&canonical, self.doc_version, &text);
+        self.auto_lsp_if_needed(diag_tx).await;
         Ok(())
     }
 
-    fn new_buffered_file(&mut self, path_str: &str) -> Result<()> {
+    async fn new_buffered_file(
+        &mut self,
+        path_str: &str,
+        diag_tx: &mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
+    ) -> Result<()> {
         let canonical = Self::normalize_path(path_str);
         if std::path::Path::new(&canonical).exists() {
-            return self.open_buffered_file(&canonical);
+            return self.open_buffered_file(&canonical, diag_tx).await;
         }
 
         self.leave_current_buffer();
@@ -489,26 +570,27 @@ impl AppState {
             let text = self.editor.lines.join("\n");
             self.doc_version += 1;
             let _ = self.lsp_client.open_file(&canonical, &text);
-            return Ok(());
+        } else {
+            self.editor.filename = Some(canonical.clone());
+            self.editor.lines = vec![String::new()];
+            self.editor.cursor = editor::Cursor { row: 0, col: 0 };
+            self.editor.is_dirty = true;
+            self.editor.line_ending = "\n".to_string();
+            self.editor.trailing_newline = true;
+            self.buffer_cache.insert(
+                canonical.clone(),
+                BufferState {
+                    lines: self.editor.lines.clone(),
+                    dirty: true,
+                    line_ending: "\n".to_string(),
+                    trailing_newline: true,
+                },
+            );
+            self.doc_version += 1;
+            let _ = self.lsp_client.open_file(&canonical, "");
         }
 
-        self.editor.filename = Some(canonical.clone());
-        self.editor.lines = vec![String::new()];
-        self.editor.cursor = editor::Cursor { row: 0, col: 0 };
-        self.editor.is_dirty = true;
-        self.editor.line_ending = "\n".to_string();
-        self.editor.trailing_newline = true;
-        self.buffer_cache.insert(
-            canonical.clone(),
-            BufferState {
-                lines: self.editor.lines.clone(),
-                dirty: true,
-                line_ending: "\n".to_string(),
-                trailing_newline: true,
-            },
-        );
-        self.doc_version += 1;
-        let _ = self.lsp_client.open_file(&canonical, "");
+        self.auto_lsp_if_needed(diag_tx).await;
         Ok(())
     }
 
@@ -662,7 +744,7 @@ impl AppState {
                     self.show_file_finder = false;
                     if let Some(path) = chosen {
                         let s = path.to_string_lossy().to_string();
-                        if let Err(e) = self.open_buffered_file(&s) {
+                        if let Err(e) = self.open_buffered_file(&s, diag_tx).await {
                             self.command_history.push((format!("open: {}", e), false));
                         }
                     }
@@ -713,7 +795,7 @@ impl AppState {
                 KeyCode::Enter => {
                     if let Some(path) = self.file_tree.toggle_selected() {
                         let p = path.to_string_lossy().to_string();
-                        if let Err(e) = self.open_buffered_file(&p) {
+                        if let Err(e) = self.open_buffered_file(&p, diag_tx).await {
                             self.command_history.push((format!("open: {}", e), false));
                         }
                         self.file_tree.is_visible = false;
@@ -756,8 +838,6 @@ impl AppState {
                 let action = self.palette.parse_command(self.editor.filename.as_deref());
                 match action {
                     palette::PaletteAction::Quit => {
-                        // Quit — PRESERVE recovery. Quitting should never
-                        // lose work. Flush one final snapshot if dirty.
                         if let Some(ref f) = self.editor.filename {
                             if self.editor.is_dirty {
                                 let _ = self.recovery.write_recovery_cache(f, &self.editor.lines);
@@ -769,8 +849,6 @@ impl AppState {
                         return;
                     }
                     palette::PaletteAction::Discard => {
-                        // Discard — explicit "I mean it": clear all recovery,
-                        // then quit. Next open shows the disk version.
                         self.cache_current_buffer();
                         for (path, buf) in &self.buffer_cache {
                             if buf.dirty {
@@ -787,8 +865,6 @@ impl AppState {
                         return;
                     }
                     palette::PaletteAction::Help(ref cmd) => {
-                        // Open help modal. Palette closes so the modal is
-                        // the only thing on screen — unambiguous.
                         self.show_help = true;
                         self.help_command = cmd.clone();
                         self.help_scroll = 0;
@@ -811,7 +887,7 @@ impl AppState {
                         return;
                     }
                     palette::PaletteAction::New(ref f) if !f.is_empty() => {
-                        match self.new_buffered_file(f) {
+                        match self.new_buffered_file(f, diag_tx).await {
                             Ok(_) => self.push_output(format!("new: {}", f), true),
                             Err(e) => self.push_output(format!("new err: {}", e), false),
                         }
@@ -822,7 +898,7 @@ impl AppState {
                     | palette::PaletteAction::Switch(ref f)
                         if !f.is_empty() =>
                     {
-                        match self.open_buffered_file(f) {
+                        match self.open_buffered_file(f, diag_tx).await {
                             Ok(_) => self.push_output(format!("open: {}", f), true),
                             Err(e) => self.push_output(format!("open err: {}", e), false),
                         }
@@ -879,9 +955,6 @@ impl AppState {
                 self.current_theme = self.editor.current_theme;
                 self.sync_editor_after_change();
 
-                // If a successful action left the buffer clean (e.g. `:w`
-                // just wrote to disk), disk is authoritative — clear its
-                // recovery snapshot so next open shows disk, not stale.
                 if ok && !self.editor.is_dirty {
                     if let Some(ref f) = self.editor.filename {
                         let k = Self::normalize_path(f);
@@ -890,10 +963,10 @@ impl AppState {
                 }
 
                 if let Some(cmd) = lsp_cmd {
-                    let curr = std::env::current_dir()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
+                    // Manual `lsp <cmd>` — user explicitly requested this
+                    // LSP. init_workspace shuts down any running LSP first,
+                    // so there's never more than one alive.
+                    let curr = self.file_tree.root.to_string_lossy().to_string();
                     let lang = self
                         .editor
                         .filename
@@ -909,6 +982,13 @@ impl AppState {
                     {
                         Ok(_) => {
                             self.show_lsp_pane = true;
+                            // Buffer sync so the LSP sees editor content, not
+                            // the disk version the walker opened.
+                            if let Some(ref f) = self.editor.filename {
+                                self.doc_version += 1;
+                                let text = self.editor.lines.join("\n");
+                                let _ = self.lsp_client.notify_change(f, self.doc_version, &text);
+                            }
                             self.push_output(format!("LSP: {}", cmd), true);
                         }
                         Err(e) => self.push_output(format!("LSP failed: {}", e), false),
