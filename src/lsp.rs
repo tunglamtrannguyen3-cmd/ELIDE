@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -68,6 +68,11 @@ pub struct LspClient {
     writer: Option<LspWriter>,
     next_id: Arc<AtomicU64>,
     opened_uris: Arc<Mutex<HashSet<String>>>,
+    /// Shutdown flag for the CURRENT diagnostic listener. `init_workspace`
+    /// flips this to `true` before tearing down the old LSP, so the old
+    /// listener knows its EOF is intentional and skips the `__lsp_error__`
+    /// sentinel. A fresh `false` flag is created for each new listener.
+    listener_shutdown: Arc<AtomicBool>,
 }
 
 impl LspClient {
@@ -79,6 +84,7 @@ impl LspClient {
             writer: None,
             next_id: Arc::new(AtomicU64::new(1)),
             opened_uris: Arc::new(Mutex::new(HashSet::new())),
+            listener_shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -90,6 +96,12 @@ impl LspClient {
         workspace_dir: &str,
         diag_tx: mpsc::UnboundedSender<(String, Vec<Diagnostic>)>,
     ) -> Result<()> {
+        // Signal the current listener (if any) that its stream-end is
+        // intentional, not a crash. Old listener will skip the
+        // `__lsp_error__` sentinel on EOF. Do this BEFORE the old child
+        // is killed so the flag is set by the time EOF arrives.
+        self.listener_shutdown.store(true, Ordering::SeqCst);
+
         // 1. Gracefully shutdown old process if one exists
         if let Some(ref writer) = self.writer {
             let shutdown_id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -280,6 +292,17 @@ impl LspClient {
         let _ = walker_handle.await;
 
         // --- STEP 4: Start background diagnostic listener ---
+        //
+        // Fresh shutdown flag for THIS listener. If it dies unexpectedly
+        // later (clangd crash, pipe error), the flag will still be `false`
+        // and the error will surface. If the user restarts the LSP (either
+        // via auto-LSP or manual `lsp <cmd>`), the next `init_workspace`
+        // call will flip `self.listener_shutdown` (which points to THIS
+        // Arc) to `true` before killing the child — so this listener's
+        // EOF is suppressed.
+        let listener_shutdown = Arc::new(AtomicBool::new(false));
+        self.listener_shutdown = listener_shutdown.clone();
+
         tokio::spawn(async move {
             loop {
                 match read_lsp_message(&mut reader).await {
@@ -328,14 +351,20 @@ impl LspClient {
                         }
                     }
                     Err(e) => {
-                        let _ = diag_tx.send((
-                            "__lsp_error__".to_string(),
-                            vec![Diagnostic {
-                                line: 0,
-                                message: format!("LSP stream ended: {}", e),
-                                severity: Some(1),
-                            }],
-                        ));
+                        // Only surface the error if this wasn't an
+                        // intentional shutdown. `init_workspace` flips the
+                        // flag to true before killing the child, so old
+                        // listeners stay quiet on EOF.
+                        if !listener_shutdown.load(Ordering::SeqCst) {
+                            let _ = diag_tx.send((
+                                "__lsp_error__".to_string(),
+                                vec![Diagnostic {
+                                    line: 0,
+                                    message: format!("LSP stream ended: {}", e),
+                                    severity: Some(1),
+                                }],
+                            ));
+                        }
                         break;
                     }
                 }
@@ -407,6 +436,10 @@ impl LspClient {
 
 impl Drop for LspClient {
     fn drop(&mut self) {
+        // Signal listener shutdown before killing the child — same reasoning
+        // as init_workspace. Prevents a spurious "stream ended" during
+        // client teardown.
+        self.listener_shutdown.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
         }
